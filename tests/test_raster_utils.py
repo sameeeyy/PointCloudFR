@@ -189,7 +189,7 @@ class TestLoadLayers:
         with patch.object(raster_utils, layer_class) as layer_type:
             layer = layer_type.return_value
             loader = getattr(raster_utils.RasterUtils(mock_logger), method)
-            assert loader("/data/tile.tif", context) is True
+            loader("/data/tile.tif", context)
 
         project.addMapLayer.assert_not_called()
         store = context.temporaryLayerStore.return_value
@@ -198,6 +198,17 @@ class TestLoadLayers:
         assert context.addLayerToLoadOnCompletion.call_args[0][0] is (
             store.addMapLayer.return_value.id.return_value
         )
+
+    def test_invalid_layer_is_reported_and_not_loaded(self, mock_logger, mock_feedback):
+        from point_cloud_fr.core import raster_utils
+
+        context = MagicMock()
+        with patch.object(raster_utils, "QgsRasterLayer") as layer_type:
+            layer_type.return_value.isValid.return_value = False
+            utils = raster_utils.RasterUtils(mock_logger)
+            utils.load_raster_layer("/data/tile.tif", context)
+        context.addLayerToLoadOnCompletion.assert_not_called()
+        mock_feedback.reportError.assert_called_once()
 
 
 class TestMerge:

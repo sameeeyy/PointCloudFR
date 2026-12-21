@@ -145,12 +145,6 @@ class TestQueryWfsTiles:
         geom.boundingBox.return_value = bbox
         return geom
 
-    def _make_territory(self):
-        return {
-            "srsname": "EPSG:2154",
-            "urn": "urn:ogc:def:crs:EPSG::2154",
-        }
-
     @patch("point_cloud_fr.core.wfs_client.requests.get")
     def test_single_page_query(self, mock_get, mock_logger, sample_wfs_response):
         """Query with fewer results than page size should make one request."""
@@ -167,7 +161,7 @@ class TestQueryWfsTiles:
             self._make_mock_geometry(),
             "url_mnt",
             mock_logger,
-            self._make_territory(),
+            "EPSG:2154",
         )
 
         assert len(tiles) == 2
@@ -179,6 +173,8 @@ class TestQueryWfsTiles:
         assert call_kwargs["verify"] is True  # SSL verification on by default
         assert params["TYPENAME"] == WFS_LAYER_NAME
         assert params["STARTINDEX"] == 0
+        assert params["SRSNAME"] == "EPSG:2154"
+        assert params["BBOX"].endswith(",urn:ogc:def:crs:EPSG::2154")
 
     @patch("point_cloud_fr.core.wfs_client.requests.get")
     def test_multi_page_query(self, mock_get, mock_logger, sample_wfs_response):
@@ -222,7 +218,7 @@ class TestQueryWfsTiles:
             self._make_mock_geometry(),
             "url_mnt",
             mock_logger,
-            self._make_territory(),
+            "EPSG:2154",
         )
 
         assert mock_get.call_count == 2
@@ -268,7 +264,7 @@ class TestQueryWfsTiles:
             self._make_mock_geometry(),
             "url_npl",
             mock_logger,
-            self._make_territory(),
+            "EPSG:2154",
         )
 
         # Must have requested page 2 because raw features in page 1 == WFS_PAGE_SIZE
@@ -289,7 +285,7 @@ class TestQueryWfsTiles:
             self._make_mock_geometry(),
             "url_mnt",
             mock_logger,
-            self._make_territory(),
+            "EPSG:2154",
         )
 
         assert mock_get.call_count == 1
@@ -313,7 +309,7 @@ class TestQueryWfsTiles:
                 self._make_mock_geometry(),
                 "url_mnt",
                 mock_logger,
-                self._make_territory(),
+                "EPSG:2154",
             )
 
     @patch("point_cloud_fr.core.wfs_client.requests.get")
@@ -336,7 +332,7 @@ class TestQueryWfsTiles:
                 self._make_mock_geometry(),
                 "url_mnt",
                 mock_logger,
-                self._make_territory(),
+                "EPSG:2154",
             )
 
     @patch("point_cloud_fr.core.wfs_client.requests.get")
@@ -353,5 +349,5 @@ class TestQueryWfsTiles:
                 self._make_mock_geometry(),
                 "url_mnt",
                 mock_logger,
-                self._make_territory(),
+                "EPSG:2154",
             )

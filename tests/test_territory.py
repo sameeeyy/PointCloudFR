@@ -25,104 +25,91 @@ class TestTerritoryDetection:
         crs.isValid.return_value = True
         return crs
 
-    def test_detect_metropole(self):
+    def test_detect_metropole(self, mock_logger):
         """Centroid in mainland France should return EPSG:2154."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(2.35, 48.85)  # Paris
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:2154"
-        assert result["name"] == "France métropolitaine"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:2154"
 
-    def test_detect_guadeloupe(self):
+    def test_detect_guadeloupe(self, mock_logger):
         """Centroid in Guadeloupe should return EPSG:5490."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(-61.5, 16.2)
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:5490"
-        assert result["name"] == "Guadeloupe"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:5490"
 
-    def test_detect_martinique(self):
+    def test_detect_martinique(self, mock_logger):
         """Centroid in Martinique should return EPSG:5490."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(-61.0, 14.6)
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:5490"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:5490"
 
-    def test_detect_guyane(self):
+    def test_detect_guyane(self, mock_logger):
         """Centroid in Guyane should return EPSG:2972."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(-53.0, 4.0)
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:2972"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:2972"
 
-    def test_detect_reunion(self):
+    def test_detect_reunion(self, mock_logger):
         """Centroid in La Réunion should return EPSG:2975."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(55.5, -21.1)
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:2975"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:2975"
 
-    def test_detect_mayotte(self):
+    def test_detect_mayotte(self, mock_logger):
         """Centroid in Mayotte should return EPSG:4471."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(45.15, -12.8)
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:4471"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:4471"
 
-    def test_fallback_unknown_location(self):
+    def test_fallback_unknown_location(self, mock_logger):
         """Centroid outside all known territories should default to métropole."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = self._make_mock_geometry(100.0, 50.0)  # Asia
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:2154"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:2154"
 
-    def test_exception_returns_default(self):
-        """Any exception during detection should return default territory."""
+    def test_exception_returns_default(self, mock_logger):
+        """Any exception during detection should return the default CRS."""
         from point_cloud_fr.utils.territory import detect_territory
 
         geom = MagicMock()
         geom.centroid.side_effect = Exception("Geometry error")
         crs = self._make_mock_crs("EPSG:4326")
 
-        result = detect_territory(geom, crs)
-        assert result["srsname"] == "EPSG:2154"
+        result = detect_territory(geom, crs, mock_logger)
+        assert result == "EPSG:2154"
 
+    def test_bbox_limits_are_included(self, mock_logger):
+        from point_cloud_fr.utils.territory import detect_territory
 
-class TestPointInBbox:
-    """Test the _point_in_bbox helper function."""
+        geom = self._make_mock_geometry(-55.0, 2.0)  # corner of the Guyane box
+        crs = self._make_mock_crs("EPSG:4326")
 
-    def test_inside(self):
-        from point_cloud_fr.utils.territory import _point_in_bbox
-
-        assert _point_in_bbox(2.0, 45.0, (-5.5, 41.0, 10.0, 51.5)) is True
-
-    def test_outside(self):
-        from point_cloud_fr.utils.territory import _point_in_bbox
-
-        assert _point_in_bbox(20.0, 45.0, (-5.5, 41.0, 10.0, 51.5)) is False
-
-    def test_on_boundary(self):
-        from point_cloud_fr.utils.territory import _point_in_bbox
-
-        assert _point_in_bbox(-5.5, 41.0, (-5.5, 41.0, 10.0, 51.5)) is True
+        assert detect_territory(geom, crs, mock_logger) == "EPSG:2972"

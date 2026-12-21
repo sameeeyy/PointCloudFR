@@ -35,7 +35,7 @@ python setup.py uninstall
 
 Flow: `__init__.py:classFactory` → `LidarPlugin.initGui` registers `lidar_provider.LidarProcessingProvider` → exposes the single algorithm `lidar_algorithm.LidarDownloaderAlgorithm` (id `PointCloudfr:download`).
 
-`LidarDownloaderAlgorithm.processAlgorithm` orchestrates the whole pipeline:
+`LidarDownloaderAlgorithm.processAlgorithm` handles errors and `_run` orchestrates the whole pipeline, one method per step:
 1. `utils/territory.detect_territory` picks the French territory (Métropole or a DOM-TOM) from the centroid of the **first valid** geometry; this decides the native CRS (EPSG:2154, 5490, 2972, 2975, 4471) all geometries are reprojected to.
 2. `core/wfs_client.query_wfs_tiles` is called **per feature**, paginated by `WFS_PAGE_SIZE`; results are deduplicated by tile `name`. Each tile dict is `{url, name, geometry, properties}`; the URL comes from the attribute in `DATA_TYPE_PROPERTY_MAP` (`url_mnt`/`url_mns`/`url_mnh`/`url_npl`) and the filename is extracted from the `FILENAME` query param (case-insensitive) or URL path.
 3. `core/raster_utils.RasterUtils` filters tiles against the combined AOI and applies the strategy (0 = Download All, 1 = Merge All, 2 = Most Coverage).
@@ -43,7 +43,7 @@ Flow: `__init__.py:classFactory` → `LidarPlugin.initGui` registers `lidar_prov
 5. Post-processing: rasters merged with GDAL, point clouds merged via `processing`; layers loaded into the project.
 
 Key conventions:
-- Enum indices are positional and shared across modules: data type `3` == LIDAR (point cloud) is hard-coded in `lidar_algorithm.py`; keep `DATA_TYPE_OPTIONS`, `DATA_TYPE_PROPERTY_MAP` and `STRATEGY_OPTIONS` in `utils/config.py` in sync with any such checks.
+- Enum indices are positional and shared across modules: data type `3` == LIDAR is `POINT_CLOUD` in `utils/config.py`, and the strategy indices are hard-coded in `lidar_algorithm.py` and `raster_utils.py`; keep `DATA_TYPE_OPTIONS`, `DATA_TYPE_PROPERTY_MAP` and `STRATEGY_OPTIONS` in `utils/config.py` in sync with any such checks.
 - **Thread safety**: download worker threads must not touch QGIS UI/project APIs or call `QCoreApplication.processEvents()` (this caused crashes fixed in 2.3.0). The algorithm itself usually runs on a background thread too, so it never adds layers to `QgsProject`: `RasterUtils` hands them to Processing (`context.temporaryLayerStore()` + `context.addLayerToLoadOnCompletion()`), which loads them on the main thread.
 - Logging goes through `utils/logger.LidarLogger`: `info/warning/error` reach the Processing feedback panel; `debug` goes only to the QGIS message log and the rotated file log in `~/.qgis/lidar_logs/`. Tests use `LidarLogger(feedback, log_to_file=False)`.
 - Proxy: `utils/config.get_qgis_proxies` converts the QGIS network settings into a `requests` proxies dict; it is resolved once on the algorithm thread and passed to the WFS client and `Downloader`.
@@ -51,7 +51,7 @@ Key conventions:
 - Errors abort the run with `QgsProcessingException` (never `return {}`), so Model Builder stops downstream steps; `query_wfs_tiles` raises `RuntimeError` rather than returning partial results, and a single failed tile download aborts the run.
 - `requests` is the only third-party dependency and is expected from the QGIS Python environment (no pip install at load time).
 - Any module importing `qgis.*` must remain importable under the `MagicMock` stubs in `tests/conftest.py`; add new QGIS/PyQt submodules to its mock list if you import them.
-- Translations: `point_cloud_fr/i18n/PointCloudFR_fr.ts` / `.qm` (the `.qm` is committed; recompile it with Qt `lrelease` after editing the `.ts`); user-facing strings go through `self.tr(...)`.
+- Translations: `point_cloud_fr/i18n/PointCloudFR_fr.ts` / `.qm` (the `.qm` is committed; recompile it with Qt `lrelease` after editing the `.ts`); user-facing strings go through `self.tr(...)`, and `tests/test_translations.py` fails if the `.ts` does not match them.
 
 ## Versioning & release
 

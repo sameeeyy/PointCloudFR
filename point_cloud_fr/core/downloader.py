@@ -1,5 +1,4 @@
-import contextlib
-import os
+import re
 import shutil
 import threading
 import uuid
@@ -20,267 +19,144 @@ FILE_MAGIC = {
 
 
 class DownloadProgressTracker:
-    """Simplified thread-safe progress tracker counting completed files and bytes."""
+    """Thread-safe progress bar counting completed files and partial downloads."""
 
-    def __init__(self, feedback):
+    def __init__(self, feedback, total_files: int):
         self.feedback = feedback
-        self.total_files = 0
+        self.total_files = total_files
         self.completed_files = 0
         self.file_progresses = {}
-        self._lock = threading.RLock()
-
-    def set_total_files(self, total: int):
-        """Set the total number of files to download."""
-        with self._lock:
-            self.total_files = total
-            self.completed_files = 0
-            self.file_progresses.clear()
-            self._update_progress()
+        self._lock = threading.Lock()
 
     def update_file_progress(
         self, file_id: str, downloaded_bytes: int, total_bytes: int
     ):
-        """Update progress for a specific file chunk."""
+        """Update the progress of a file being downloaded."""
+        if total_bytes <= 0:  # size not sent by the server
+            return
         with self._lock:
-            if total_bytes > 0:
-                self.file_progresses[file_id] = min(downloaded_bytes / total_bytes, 1.0)
-            else:
-                self.file_progresses[file_id] = 0.0
+            self.file_progresses[file_id] = min(downloaded_bytes / total_bytes, 1.0)
             self._update_progress()
 
-    def mark_file_completed(self, file_id: str = None):
-        """Mark one file as completed and update progress."""
+    def mark_file_completed(self, file_id: str):
+        """Count a file as done, whether its download succeeded or not."""
         with self._lock:
-            if file_id and file_id in self.file_progresses:
-                del self.file_progresses[file_id]
+            self.file_progresses.pop(file_id, None)
             self.completed_files += 1
             self._update_progress()
 
     def _update_progress(self):
-        """Update the progress bar based on completed files and active file chunks."""
-        if self.total_files > 0 and self.feedback:
-            active_progress = sum(self.file_progresses.values())
-            progress = min(
-                ((self.completed_files + active_progress) / self.total_files) * 100, 100
-            )
-            self.feedback.setProgress(int(progress))
+        done = self.completed_files + sum(self.file_progresses.values())
+        self.feedback.setProgress(int(min(done / self.total_files * 100, 100)))
+
+
+def has_enough_disk_space(directory: Path, required_mb: int, logger) -> bool:
+    available_mb = shutil.disk_usage(directory).free / (1024 * 1024)
+    if available_mb < required_mb:
+        logger.error(
+            f"Insufficient disk space. Required: {required_mb}MB, "
+            f"Available: {available_mb:.1f}MB"
+        )
+        return False
+    return True
+
+
+def sanitize_filename(filename: str) -> str:
+    """Make a filename valid on Windows, and at most 200 characters long."""
+    path = Path(re.sub(r'[<>:"/\\|?*&\x00-\x1f]', "_", filename))
+    return path.stem[: 200 - len(path.suffix)] + path.suffix
 
 
 class Downloader:
-    """Class to handle file downloads with progress tracking and integrity checks."""
+    """Download files with progress tracking, cancellation and content checks."""
 
     def __init__(self, logger, feedback, proxies: dict = None, verify_ssl: bool = True):
         self.logger = logger
         self.feedback = feedback
         self.proxies = proxies
         self.verify_ssl = verify_ssl
-        self._temp_files = set()
 
-    def cleanup_temp_files(self):
-        """Clean up all tracked temporary files."""
-        for temp_file in self._temp_files.copy():
-            try:
-                if temp_file.exists():
-                    temp_file.unlink()
-                self._temp_files.discard(temp_file)
-            except Exception as e:
-                if self.logger:
-                    self.logger.warning(f"Failed to cleanup temp file {temp_file}: {e}")
-
-    @contextlib.contextmanager
-    def _create_temp_file(
-        self, directory: Path, prefix: str = "temp_", suffix: str = ""
-    ):
-        """Context manager for temporary file creation with automatic cleanup."""
-        temp_file = directory / f"{prefix}{uuid.uuid4().hex}{suffix}"
-        self._temp_files.add(temp_file)
-        try:
-            yield temp_file
-        finally:
-            try:
-                if temp_file.exists():
-                    temp_file.unlink()
-                self._temp_files.discard(temp_file)
-            except Exception as e:
-                if self.logger:
-                    self.logger.warning(f"Failed to cleanup temp file {temp_file}: {e}")
-
-    def check_disk_space(self, directory: Path, required_mb: int) -> bool:
-        """Check available disk space before download using cross-platform method."""
-        try:
-            total, used, free = shutil.disk_usage(directory)
-            available_mb = free / (1024 * 1024)
-            if available_mb < required_mb:
-                self.logger.error(
-                    f"Insufficient disk space. Required: {required_mb}MB, "
-                    f"Available: {available_mb:.1f}MB"
-                )
-                return False
-            return True
-        except Exception as e:
-            self.logger.warning(f"Could not check disk space: {e}")
-            return True
-
-    def _validate_file_integrity(
-        self, file_path: Path, expected_min_size: int = 1024
-    ) -> bool:
-        """Validate downloaded file integrity."""
-        try:
-            if not file_path.exists():
-                self.logger.error(f"File does not exist: {file_path}")
-                return False
-
-            file_size = file_path.stat().st_size
-            if file_size < expected_min_size:
-                self.logger.error(f"File too small ({file_size} bytes): {file_path}")
-                return False
-
-            magic = FILE_MAGIC.get(file_path.suffix.lower())
-            if magic:
-                with open(file_path, "rb") as f:
-                    if not f.read(4).startswith(magic):
-                        self.logger.error(f"Unexpected file content: {file_path}")
-                        return False
-
-            return True
-        except Exception as e:
-            self.logger.error(f"Error validating file {file_path}: {e}")
+    def _is_valid_file(self, file_path: Path, min_size: int = 1024) -> bool:
+        """Check the size and the first bytes of a downloaded file."""
+        file_size = file_path.stat().st_size
+        if file_size < min_size:
+            self.logger.error(f"File too small ({file_size} bytes): {file_path}")
             return False
 
-    def _sanitize_filename(self, filename: str) -> str:
-        """Sanitize filename for Windows compatibility."""
-        invalid_chars = '<>:"/\\|?*&'
-        for char in invalid_chars:
-            filename = filename.replace(char, "_")
-
-        filename = "".join(c for c in filename if ord(c) >= 32)
-
-        if len(filename) > 200:
-            name, ext = os.path.splitext(filename)
-            filename = name[: 200 - len(ext)] + ext
-
-        return filename
+        magic = FILE_MAGIC.get(file_path.suffix.lower())
+        if magic:
+            with open(file_path, "rb") as f:
+                if not f.read(4).startswith(magic):
+                    self.logger.error(f"Unexpected file content: {file_path}")
+                    return False
+        return True
 
     def download_file(
         self,
         url: str,
-        output_path: str,
+        output_folder: Path,
+        tile_name: str,
         progress_tracker: DownloadProgressTracker,
         force_download: bool = False,
-        tile_name: str = None,
-    ) -> tuple[bool, str]:
-        """Download file with proper cancellation, force download handling and naming."""
-        output_path = Path(output_path)
-        session = None
-        file_id = url  # Use URL as the unique ID for progress tracking
+    ) -> str:
+        """Download a tile and return its path, or "" if it failed or was canceled."""
+        filename = sanitize_filename(tile_name)
+        if not filename.lower().endswith((".tif", ".tiff", ".laz", ".las", ".asc")):
+            is_las = url.split("?")[0].lower().endswith((".laz", ".las"))
+            filename += ".laz" if is_las else ".tif"
+        output_file = output_folder / filename
+        # Same suffix as the final file, which tells which content to expect
+        temp_file = output_folder / f"download_{uuid.uuid4().hex}{output_file.suffix}"
 
         try:
-            if self.feedback and self.feedback.isCanceled():
-                return False, ""
+            if self.feedback.isCanceled():
+                return ""
 
-            session = requests.Session()
-            _retry_methods = ["HEAD", "GET", "OPTIONS"]
-            try:
-                retry_strategy = Retry(
-                    total=3,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                    allowed_methods=_retry_methods,
-                )
-            except TypeError:
-                retry_strategy = Retry(
-                    total=3,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                    method_whitelist=_retry_methods,
-                )
-            adapter = HTTPAdapter(max_retries=retry_strategy)
-            session.mount("http://", adapter)
-            session.mount("https://", adapter)
+            if output_file.exists() and not force_download:
+                if self._is_valid_file(output_file):
+                    self.logger.info(f"Using existing valid file: {output_file}")
+                    return str(output_file)
 
-            filename = None
-
-            if tile_name:
-                filename = self._sanitize_filename(tile_name)
-
-            if not filename:
-                try:
-                    url_path = url.split("?")[0]
-                    filename = url_path.split("/")[-1]
-                except (AttributeError, IndexError):
-                    filename = None
-
-            if not filename or filename == "wfs" or filename == "ows":
-                filename = f"tile_{uuid.uuid4().hex[:8]}"
-
-            url_lower = url.split("?")[0].lower()
-
-            if url_lower.endswith((".laz", ".las")):
-                if not filename.lower().endswith((".laz", ".las")):
-                    filename += ".laz"
-            else:
-                if not filename.lower().endswith(
-                    (".tif", ".tiff", ".laz", ".las", ".asc")
-                ):
-                    filename += ".tif"
-
-            output_file = output_path / filename
+            if not self._fetch(url, temp_file, progress_tracker):
+                return ""
+            if not self._is_valid_file(temp_file):
+                return ""
 
             # An existing file is only replaced once its new version is complete
-            if output_file.exists() and not force_download:
-                if self._validate_file_integrity(output_file):
-                    self.logger.info(f"Using existing valid file: {output_file}")
-                    return True, str(output_file)
-
-            if self.feedback and self.feedback.isCanceled():
-                return False, ""
-
-            with self._create_temp_file(
-                output_path, "download_", output_file.suffix
-            ) as temp_file_path:
-                with open(temp_file_path, "wb") as temp_file:
-                    with session.get(
-                        url,
-                        stream=True,
-                        timeout=(10, 30),
-                        verify=self.verify_ssl,
-                        proxies=self.proxies,
-                    ) as response:
-                        response.raise_for_status()
-
-                        total_bytes = int(response.headers.get("content-length", 0))
-                        downloaded_bytes = 0
-
-                        for data in response.iter_content(chunk_size=8192):
-                            if self.feedback and self.feedback.isCanceled():
-                                raise InterruptedError("Operation canceled by user")
-                            if data:
-                                temp_file.write(data)
-                                downloaded_bytes += len(data)
-                                if progress_tracker:
-                                    progress_tracker.update_file_progress(
-                                        file_id, downloaded_bytes, total_bytes
-                                    )
-
-                if self.feedback and self.feedback.isCanceled():
-                    return False, ""
-
-                if not self._validate_file_integrity(temp_file_path):
-                    return False, ""
-
-                try:
-                    temp_file_path.replace(output_file)
-                    self.logger.debug(f"Successfully downloaded: {output_file}")
-                    return True, str(output_file)
-                except Exception as e:
-                    self.logger.error(
-                        f"Failed to rename temp file to {output_file}: {e}"
-                    )
-                    return False, ""
-
-        except InterruptedError:
-            return False, ""
+            temp_file.replace(output_file)
+            self.logger.debug(f"Successfully downloaded: {output_file}")
+            return str(output_file)
         except Exception as e:
-            self.logger.error(f"Error downloading {url}: {str(e)}")
-            return False, ""
+            self.logger.error(f"Error downloading {url}: {e}")
+            return ""
         finally:
-            if session:
-                session.close()
+            try:
+                temp_file.unlink(missing_ok=True)
+            except OSError as e:
+                self.logger.warning(f"Failed to delete {temp_file}: {e}")
+
+    def _fetch(self, url: str, path: Path, progress_tracker) -> bool:
+        """Write the content of the URL to a file. False if canceled."""
+        retry = Retry(total=3, status_forcelist=[429, 500, 502, 503, 504])
+        with requests.Session() as session:
+            session.mount("http://", HTTPAdapter(max_retries=retry))
+            session.mount("https://", HTTPAdapter(max_retries=retry))
+            with session.get(
+                url,
+                stream=True,
+                timeout=(10, 30),
+                verify=self.verify_ssl,
+                proxies=self.proxies,
+            ) as response, open(path, "wb") as f:
+                response.raise_for_status()
+                total_bytes = int(response.headers.get("content-length", 0))
+                downloaded_bytes = 0
+                for data in response.iter_content(chunk_size=8192):
+                    if self.feedback.isCanceled():
+                        return False
+                    f.write(data)
+                    downloaded_bytes += len(data)
+                    progress_tracker.update_file_progress(
+                        url, downloaded_bytes, total_bytes
+                    )
+        return True

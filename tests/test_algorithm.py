@@ -5,77 +5,45 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-class TestAlgorithmGeometryCollection:
+class TestReadAoi:
     """Test the geometry collection and reprojection."""
 
-    @patch("point_cloud_fr.lidar_algorithm.QgsGeometry")
-    def test_collect_valid_geometries(
-        self, mock_qgs_geometry_class, mock_logger, mock_feedback
-    ):
-        from point_cloud_fr.lidar_algorithm import LidarDownloaderAlgorithm
+    @staticmethod
+    def _read(monkeypatch, logger, geometries, source_crs):
+        from point_cloud_fr import lidar_algorithm as module
 
-        # When QgsGeometry(geom) is called, it should just return the mocked geom
-        mock_qgs_geometry_class.side_effect = lambda x: x
-
-        algo = LidarDownloaderAlgorithm()
-
-        valid_geom1 = MagicMock()
-        valid_geom1.isEmpty.return_value = False
-        valid_geom1.asPoint.return_value = MagicMock(x=lambda: 1)
-
-        valid_geom2 = MagicMock()
-        valid_geom2.isEmpty.return_value = False
-        valid_geom2.asPoint.return_value = MagicMock(x=lambda: 2)
-
-        empty_geom = MagicMock()
-        empty_geom.isEmpty.return_value = True
-
-        feature1 = MagicMock()
-        feature1.geometry.return_value = valid_geom1
-        feature2 = MagicMock()
-        feature2.geometry.return_value = empty_geom
-        feature3 = MagicMock()
-        feature3.geometry.return_value = valid_geom2
-
+        monkeypatch.setattr(module, "detect_territory", lambda *args: "EPSG:2154")
         source = MagicMock()
-        source.getFeatures.return_value = [feature1, feature2, feature3]
+        source.getFeatures.return_value = [
+            MagicMock(**{"geometry.return_value": g}) for g in geometries
+        ]
+        source.sourceCrs.return_value.authid.return_value = source_crs
+        algo = module.LidarDownloaderAlgorithm()
+        algo.logger = logger
+        return algo._read_aoi(source)
 
-        # Transform is None
-        geometries = algo._collect_geometries(source, transform=None)
+    @staticmethod
+    def _geometry(empty=False):
+        return MagicMock(**{"isEmpty.return_value": empty})
 
-        assert len(geometries) == 2
-        # Check if coordinates match
-        assert geometries[0].asPoint().x() == 1
-        assert geometries[1].asPoint().x() == 2
+    def test_empty_geometries_are_skipped(self, monkeypatch, mock_logger):
+        empty, valid = self._geometry(empty=True), self._geometry()
+        result = self._read(monkeypatch, mock_logger, [empty, valid], "EPSG:2154")
+        assert result == ([valid], "EPSG:2154")
+        valid.transform.assert_not_called()
 
-    @patch("point_cloud_fr.lidar_algorithm.QgsGeometry")
-    def test_collect_with_transform(
-        self, mock_qgs_geometry_class, mock_logger, mock_feedback
-    ):
-        from point_cloud_fr.lidar_algorithm import LidarDownloaderAlgorithm
+    def test_geometries_are_reprojected(self, monkeypatch, mock_logger):
+        geometry = self._geometry()
+        self._read(monkeypatch, mock_logger, [geometry], "EPSG:4326")
+        geometry.transform.assert_called_once()
 
-        algo = LidarDownloaderAlgorithm()
-        algo.logger = mock_logger
-        algo.feedback = mock_feedback
+    def test_no_valid_geometry_aborts(self, monkeypatch, mock_logger):
+        from qgis.core import QgsProcessingException
 
-        mock_geom = MagicMock()
-        mock_geom.isEmpty.return_value = False
-
-        feature = MagicMock()
-        feature.geometry.return_value = mock_geom
-
-        source = MagicMock()
-        source.getFeatures.return_value = [feature]
-
-        mock_qgs_geometry_instance = MagicMock()
-        mock_qgs_geometry_class.return_value = mock_qgs_geometry_instance
-
-        mock_transform = MagicMock()
-
-        algo._collect_geometries(source, transform=mock_transform)
-
-        # Ensure transform was called on the copy
-        mock_qgs_geometry_instance.transform.assert_called_once_with(mock_transform)
+        with pytest.raises(QgsProcessingException, match="No valid geometries"):
+            self._read(
+                monkeypatch, mock_logger, [self._geometry(empty=True)], "EPSG:2154"
+            )
 
 
 class TestQueryTilesForGeometries:
@@ -107,9 +75,7 @@ class TestQueryTilesForGeometries:
 
         mock_query.side_effect = [tiles_g1, tiles_g2]
 
-        territory = {"srsname": "EPSG:2154", "urn": "urn:ogc:def:crs:EPSG::2154"}
-
-        result = algo._query_tiles_for_geometries(geometries, "url_mnt", territory)
+        result = algo._query_tiles_for_geometries(geometries, "url_mnt", "EPSG:2154")
 
         assert len(result) == 3
         names = [t["name"] for t in result]
@@ -118,7 +84,7 @@ class TestQueryTilesForGeometries:
         assert "tile_C" in names
         assert mock_query.call_count == 2
         mock_query.assert_called_with(
-            geom2, "url_mnt", mock_logger, territory, None, True
+            geom2, "url_mnt", mock_logger, "EPSG:2154", None, True
         )
 
     @patch("point_cloud_fr.lidar_algorithm.query_wfs_tiles")
@@ -136,7 +102,7 @@ class TestQueryTilesForGeometries:
 
         mock_query.return_value = [{"name": "tile_A", "url": "url_A"}]
 
-        result = algo._query_tiles_for_geometries(geometries, "url_mnt", {})
+        result = algo._query_tiles_for_geometries(geometries, "url_mnt", "EPSG:2154")
 
         assert len(result) == 1
         assert mock_query.call_count == 1
@@ -181,24 +147,23 @@ class TestProcessAlgorithmDownloads:
     def run(self, monkeypatch, mock_logger, mock_feedback, tmp_path):
         from point_cloud_fr import lidar_algorithm as module
 
-        def _run(failing=(), merge_strategy=0):
+        def _run(failing=(), merge_strategy=0, merged="merged.tif"):
             tiles = [{"name": f"t{i}.tif", "url": f"http://x/{i}"} for i in range(3)]
             raster_utils = MagicMock()
             raster_utils.filter_intersecting_tiles.return_value = tiles
             raster_utils.select_best_tiles.return_value = tiles
-            raster_utils.merge_rasters_gdal.return_value = "merged.tif"
+            raster_utils.merge_rasters_gdal.return_value = merged
 
-            def download(self, url, folder, tracker, force, name):
-                return (False, "") if name in failing else (True, name)
+            def download(self, url, folder, name, tracker, force):
+                return "" if name in failing else name
 
             monkeypatch.setattr(module, "LidarLogger", lambda feedback: mock_logger)
             monkeypatch.setattr(module, "RasterUtils", lambda logger: raster_utils)
             monkeypatch.setattr(module, "query_wfs_tiles", lambda *args: tiles)
             monkeypatch.setattr(module.Downloader, "download_file", download)
-            monkeypatch.setattr(
-                module.Downloader, "check_disk_space", lambda *args: True
-            )
+            monkeypatch.setattr(module, "has_enough_disk_space", lambda *args: True)
             monkeypatch.setattr(module, "get_qgis_proxies", lambda url: None)
+            monkeypatch.setattr(module, "detect_territory", lambda *args: "EPSG:2154")
 
             geometry = MagicMock()
             geometry.isEmpty.return_value = False
@@ -237,3 +202,13 @@ class TestProcessAlgorithmDownloads:
         calls = [call.args for call in raster_utils.load_raster_layer.call_args_list]
         assert sorted(name for name, _ in calls) == ["t0.tif", "t1.tif", "t2.tif"]
         assert all(ctx is context for _, ctx in calls)
+
+    @pytest.mark.parametrize(
+        "merged, expected",
+        [("merged.tif", ["merged.tif"]), ("", ["t0.tif", "t1.tif", "t2.tif"])],
+    )
+    def test_merge_falls_back_to_individual_files(self, run, merged, expected):
+        result, raster_utils, _ = run(merge_strategy=1, merged=merged)
+        assert sorted(result["OUTPUT_FILES"].split(";")) == expected
+        calls = [call.args for call in raster_utils.load_raster_layer.call_args_list]
+        assert sorted(name for name, _ in calls) == expected
