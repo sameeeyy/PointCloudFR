@@ -341,6 +341,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             self.logger.info(f"Downloading {total_files} tiles...")
 
             downloaded_files = []
+            failed_tiles = []
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=max_downloads
             ) as executor:
@@ -352,12 +353,12 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                         progress_tracker,
                         force_download,
                         tile["name"],
-                    ): tile["url"]
+                    ): tile
                     for tile in selected_tiles
                 }
 
                 for future in concurrent.futures.as_completed(futures):
-                    url_id = futures[future]
+                    tile = futures[future]
 
                     if self.feedback.isCanceled():
                         self.logger.info(
@@ -373,20 +374,27 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                         success, file_path = future.result()
                         if success and file_path:
                             downloaded_files.append(file_path)
-                        progress_tracker.mark_file_completed(url_id)
+                        else:
+                            failed_tiles.append(tile["name"])
                     except Exception as e:
                         self.logger.error(f"Download error: {e}")
-                        progress_tracker.mark_file_completed(url_id)
+                        failed_tiles.append(tile["name"])
+                    progress_tracker.mark_file_completed(tile["url"])
 
             if self.feedback.isCanceled():
                 return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
 
-            if not downloaded_files:
-                raise QgsProcessingException("No files were successfully downloaded.")
+            # A partial result would leave holes in the merge or the project
+            if failed_tiles:
+                raise QgsProcessingException(
+                    f"{len(failed_tiles)}/{total_files} tiles could not be downloaded: "
+                    f"{', '.join(sorted(failed_tiles))}\n"
+                    f"Run again to retry: tiles already downloaded are kept."
+                )
 
             self.logger.info(f"Downloaded {len(downloaded_files)}/{total_files} files")
 
-            final_output = downloaded_files[0] if downloaded_files else ""
+            final_output = downloaded_files[0]
             output_files_str = ";".join(downloaded_files)
 
             # --- Post-processing (merge / load) ---
@@ -400,12 +408,12 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                         final_output = merged_file
                         output_files_str = merged_file
                         if load_layer:
-                            raster_utils.load_raster_layer(merged_file, data_type)
+                            raster_utils.load_raster_layer(merged_file, context)
                     else:
                         self.logger.warning("Merge failed, loading individual layers")
                         if load_layer:
                             for f in downloaded_files:
-                                raster_utils.load_raster_layer(f, data_type)
+                                raster_utils.load_raster_layer(f, context)
                 else:
                     self.logger.info("Merging point clouds...")
                     merged_file = raster_utils.merge_point_clouds(
@@ -423,15 +431,15 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                         self.logger.warning("Merge failed, loading individual layers")
                         if load_layer:
                             for f in downloaded_files:
-                                raster_utils.load_point_cloud_layer(f)
+                                raster_utils.load_point_cloud_layer(f, context)
             elif load_layer:
                 self.logger.info("Loading layers into project...")
                 if data_type == 3:  # Point Cloud
                     for f in downloaded_files:
-                        raster_utils.load_point_cloud_layer(f)
+                        raster_utils.load_point_cloud_layer(f, context)
                 else:  # Raster
                     for f in downloaded_files:
-                        raster_utils.load_raster_layer(f, data_type)
+                        raster_utils.load_raster_layer(f, context)
 
             self.logger.info("Done!")
 

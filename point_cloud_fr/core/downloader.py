@@ -2,13 +2,21 @@ import contextlib
 import os
 import shutil
 import threading
-import time
 import uuid
-import zipfile
 from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
+
+# First bytes of valid files: a server error page can be sent with status 200
+_TIFF_MAGIC = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
+_LAS_MAGIC = (b"LASF",)
+FILE_MAGIC = {
+    ".tif": _TIFF_MAGIC,
+    ".tiff": _TIFF_MAGIC,
+    ".laz": _LAS_MAGIC,
+    ".las": _LAS_MAGIC,
+}
 
 
 class DownloadProgressTracker:
@@ -80,9 +88,11 @@ class Downloader:
                     self.logger.warning(f"Failed to cleanup temp file {temp_file}: {e}")
 
     @contextlib.contextmanager
-    def _create_temp_file(self, directory: Path, prefix: str = "temp_"):
+    def _create_temp_file(
+        self, directory: Path, prefix: str = "temp_", suffix: str = ""
+    ):
         """Context manager for temporary file creation with automatic cleanup."""
-        temp_file = directory / f"{prefix}{uuid.uuid4().hex}"
+        temp_file = directory / f"{prefix}{uuid.uuid4().hex}{suffix}"
         self._temp_files.add(temp_file)
         try:
             yield temp_file
@@ -125,40 +135,16 @@ class Downloader:
                 self.logger.error(f"File too small ({file_size} bytes): {file_path}")
                 return False
 
-            if file_path.suffix.lower() == ".zip":
-                try:
-                    with zipfile.ZipFile(file_path, "r") as zip_ref:
-                        zip_ref.testzip()
-                except zipfile.BadZipFile:
-                    self.logger.error(f"Corrupted ZIP file: {file_path}")
-                    return False
+            magic = FILE_MAGIC.get(file_path.suffix.lower())
+            if magic:
+                with open(file_path, "rb") as f:
+                    if not f.read(4).startswith(magic):
+                        self.logger.error(f"Unexpected file content: {file_path}")
+                        return False
 
             return True
         except Exception as e:
             self.logger.error(f"Error validating file {file_path}: {e}")
-            return False
-
-    def _safe_remove_file(self, file_path: Path) -> bool:
-        """Safely remove a file with proper error handling."""
-        try:
-            if file_path.exists():
-                if os.name == "nt":
-                    for attempt in range(3):
-                        try:
-                            file_path.unlink()
-                            return True
-                        except PermissionError:
-                            if attempt < 2:
-                                time.sleep(0.1)
-                                continue
-                            else:
-                                raise
-                else:
-                    file_path.unlink()
-                    return True
-            return True
-        except Exception as e:
-            self.logger.error(f"Failed to remove file {file_path}: {e}")
             return False
 
     def _sanitize_filename(self, filename: str) -> str:
@@ -238,22 +224,18 @@ class Downloader:
 
             output_file = output_path / filename
 
-            if output_file.exists():
-                if force_download:
-                    self.logger.info(
-                        f"Force download enabled - removing existing file: {output_file}"
-                    )
-                    if not self._safe_remove_file(output_file):
-                        return False, ""
-                else:
-                    if self._validate_file_integrity(output_file):
-                        self.logger.info(f"Using existing valid file: {output_file}")
-                        return True, str(output_file)
+            # An existing file is only replaced once its new version is complete
+            if output_file.exists() and not force_download:
+                if self._validate_file_integrity(output_file):
+                    self.logger.info(f"Using existing valid file: {output_file}")
+                    return True, str(output_file)
 
             if self.feedback and self.feedback.isCanceled():
                 return False, ""
 
-            with self._create_temp_file(output_path, "download_") as temp_file_path:
+            with self._create_temp_file(
+                output_path, "download_", output_file.suffix
+            ) as temp_file_path:
                 with open(temp_file_path, "wb") as temp_file:
                     with session.get(
                         url,

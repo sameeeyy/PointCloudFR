@@ -1,6 +1,10 @@
 """Tests for raster_utils module."""
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -164,3 +168,85 @@ class TestSelectBestTiles:
         utils = RasterUtils(mock_logger)
         result = utils.select_best_tiles([], MagicMock(), strategy=0)
         assert result == []
+
+
+class TestLoadLayers:
+    """Layers are created on a worker thread: only Processing may add them."""
+
+    @pytest.mark.parametrize(
+        "method, layer_class",
+        [
+            ("load_raster_layer", "QgsRasterLayer"),
+            ("load_point_cloud_layer", "QgsPointCloudLayer"),
+        ],
+    )
+    def test_layer_is_handed_over_to_processing(self, mock_logger, method, layer_class):
+        from point_cloud_fr.core import raster_utils
+
+        context = MagicMock()
+        project = sys.modules["qgis.core"].QgsProject.instance.return_value
+        project.addMapLayer.reset_mock()
+        with patch.object(raster_utils, layer_class) as layer_type:
+            layer = layer_type.return_value
+            loader = getattr(raster_utils.RasterUtils(mock_logger), method)
+            assert loader("/data/tile.tif", context) is True
+
+        project.addMapLayer.assert_not_called()
+        store = context.temporaryLayerStore.return_value
+        store.addMapLayer.assert_called_once_with(layer)
+        context.addLayerToLoadOnCompletion.assert_called_once()
+        assert context.addLayerToLoadOnCompletion.call_args[0][0] is (
+            store.addMapLayer.return_value.id.return_value
+        )
+
+
+class TestMerge:
+    """A failed merge must not return the output of a previous run."""
+
+    @pytest.fixture
+    def gdal(self, monkeypatch):
+        osgeo = MagicMock()
+        monkeypatch.setitem(sys.modules, "osgeo", osgeo)
+        return osgeo.gdal
+
+    def test_failed_raster_merge_ignores_previous_output(
+        self, gdal, mock_logger, tmp_path
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        (tmp_path / "merged.tif").write_bytes(b"old")
+        gdal.Warp.return_value = None  # GDAL failure without gdal.UseExceptions()
+        utils = RasterUtils(mock_logger)
+        assert utils.merge_rasters_gdal(["a", "b"], tmp_path, "merged.tif") == ""
+
+    def test_raster_merge_returns_output(self, gdal, mock_logger, tmp_path):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        def warp(path, *args, **kwargs):
+            Path(path).write_bytes(b"new")
+            return MagicMock()
+
+        gdal.Warp.side_effect = warp
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_rasters_gdal(["a", "b"], tmp_path, "merged.tif")
+        assert result == str(tmp_path / "merged.tif")
+
+    @pytest.mark.parametrize("pdal_works", [True, False])
+    def test_point_cloud_merge_ignores_previous_output(
+        self, monkeypatch, mock_logger, tmp_path, pdal_works
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        output = tmp_path / "merged.laz"
+        output.write_bytes(b"old")
+
+        def run(algorithm, params):
+            if pdal_works:  # a PDAL error does not always raise
+                Path(params["OUTPUT"]).write_bytes(b"new")
+
+        processing = MagicMock()
+        processing.run.side_effect = run
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_point_clouds(["a", "b"], tmp_path, "merged.laz")
+        assert result == (str(output) if pdal_works else "")

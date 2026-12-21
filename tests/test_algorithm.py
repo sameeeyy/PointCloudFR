@@ -172,3 +172,68 @@ class TestDataTypeMapping:
         # Must raise (not return {}) so Model Builder stops downstream steps
         with pytest.raises(QgsProcessingException, match="Invalid data type: 999"):
             algo.processAlgorithm({}, MagicMock(), mock_feedback)
+
+
+class TestProcessAlgorithmDownloads:
+    """Run processAlgorithm with a stubbed WFS and stubbed downloads."""
+
+    @pytest.fixture
+    def run(self, monkeypatch, mock_logger, mock_feedback, tmp_path):
+        from point_cloud_fr import lidar_algorithm as module
+
+        def _run(failing=(), merge_strategy=0):
+            tiles = [{"name": f"t{i}.tif", "url": f"http://x/{i}"} for i in range(3)]
+            raster_utils = MagicMock()
+            raster_utils.filter_intersecting_tiles.return_value = tiles
+            raster_utils.select_best_tiles.return_value = tiles
+            raster_utils.merge_rasters_gdal.return_value = "merged.tif"
+
+            def download(self, url, folder, tracker, force, name):
+                return (False, "") if name in failing else (True, name)
+
+            monkeypatch.setattr(module, "LidarLogger", lambda feedback: mock_logger)
+            monkeypatch.setattr(module, "RasterUtils", lambda logger: raster_utils)
+            monkeypatch.setattr(module, "query_wfs_tiles", lambda *args: tiles)
+            monkeypatch.setattr(module.Downloader, "download_file", download)
+            monkeypatch.setattr(
+                module.Downloader, "check_disk_space", lambda *args: True
+            )
+            monkeypatch.setattr(module, "get_qgis_proxies", lambda url: None)
+
+            geometry = MagicMock()
+            geometry.isEmpty.return_value = False
+            feature = MagicMock()
+            feature.geometry.return_value = geometry
+            source = MagicMock()
+            source.getFeatures.return_value = [feature]
+
+            algo = module.LidarDownloaderAlgorithm()
+            enums = {algo.DATA_TYPE: 0, algo.MERGE_STRATEGY: merge_strategy}
+            algo.parameterAsSource = lambda *args: source
+            algo.parameterAsEnum = lambda params, name, context: enums[name]
+            algo.parameterAsInt = lambda *args: 2
+            algo.parameterAsBool = lambda *args: True
+            algo.parameterAsString = lambda *args: str(tmp_path)
+            context = MagicMock()
+            result = algo.processAlgorithm({}, context, mock_feedback)
+            return result, raster_utils, context
+
+        return _run
+
+    @pytest.mark.parametrize("merge_strategy", [0, 1])
+    def test_missing_tile_aborts_the_run(self, run, merge_strategy):
+        from qgis.core import QgsProcessingException
+
+        with pytest.raises(QgsProcessingException, match=r"1/3 .*t1\.tif"):
+            run(failing=("t1.tif",), merge_strategy=merge_strategy)
+
+    def test_all_tiles_are_loaded_through_the_context(self, run):
+        result, raster_utils, context = run()
+        assert sorted(result["OUTPUT_FILES"].split(";")) == [
+            "t0.tif",
+            "t1.tif",
+            "t2.tif",
+        ]
+        calls = [call.args for call in raster_utils.load_raster_layer.call_args_list]
+        assert sorted(name for name, _ in calls) == ["t0.tif", "t1.tif", "t2.tif"]
+        assert all(ctx is context for _, ctx in calls)

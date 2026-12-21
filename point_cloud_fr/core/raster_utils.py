@@ -5,7 +5,7 @@ from qgis.core import (
     QgsPointCloudClassifiedRenderer,
     QgsPointCloudLayer,
     QgsPointXY,
-    QgsProject,
+    QgsProcessingContext,
     QgsRasterLayer,
 )
 
@@ -27,7 +27,20 @@ class RasterUtils:
     def __init__(self, logger):
         self.logger = logger
 
-    def load_point_cloud_layer(self, file_path: str) -> bool:
+    @staticmethod
+    def _load_on_completion(layer, name: str, context):
+        """Let Processing add the layer to the project, on the main thread.
+
+        The algorithm usually runs on a background thread, where touching
+        QgsProject can crash QGIS.
+        """
+        layer = context.temporaryLayerStore().addMapLayer(layer)
+        context.addLayerToLoadOnCompletion(
+            layer.id(),
+            QgsProcessingContext.LayerDetails(name, context.project()),
+        )
+
+    def load_point_cloud_layer(self, file_path: str, context) -> bool:
         """Load a point cloud layer into QGIS project with classified renderer."""
         try:
             layer_name = Path(file_path).stem
@@ -46,15 +59,15 @@ class RasterUtils:
             renderer.setCategories(QgsPointCloudClassifiedRenderer.defaultCategories())
             layer.setRenderer(renderer)
 
-            QgsProject.instance().addMapLayer(layer)
+            self._load_on_completion(layer, layer_name, context)
             self.logger.debug(f"Loaded point cloud layer: {layer_name}")
             return True
         except Exception as e:
             self.logger.error(f"Error loading point cloud layer: {str(e)}")
             return False
 
-    def load_raster_layer(self, file_path: str, data_type: int) -> bool:
-        """Load a raster layer into QGIS project with appropriate styling."""
+    def load_raster_layer(self, file_path: str, context) -> bool:
+        """Load a raster layer into QGIS project."""
         try:
             layer_name = Path(file_path).stem
             self.logger.debug(f"Loading raster layer: {layer_name}")
@@ -64,7 +77,7 @@ class RasterUtils:
                 self.logger.error(f"Failed to create valid layer from {file_path}")
                 return False
 
-            QgsProject.instance().addMapLayer(layer)
+            self._load_on_completion(layer, layer_name, context)
             self.logger.debug(f"Loaded raster layer: {layer_name}")
             return True
         except Exception as e:
@@ -89,15 +102,18 @@ class RasterUtils:
                 outputType=gdal.GDT_Float32,
             )
 
-            gdal.Warp(str(output_path), raster_files, options=options)
+            # None means failure: checking that the file exists is not enough,
+            # it may come from a previous run
+            dataset = gdal.Warp(str(output_path), raster_files, options=options)
 
-            if output_path.exists():
+            if dataset is not None:
+                dataset = None  # closes the file, which writes it to disk
                 self.logger.debug(
                     f"Merged {len(raster_files)} raster files to: {output_path}"
                 )
                 return str(output_path)
             else:
-                self.logger.error("GDAL merge completed but output file not found")
+                self.logger.error(f"GDAL merge failed: {gdal.GetLastErrorMsg()}")
                 return ""
 
         except Exception as e:
@@ -122,6 +138,9 @@ class RasterUtils:
                 "FILTER_EXTENT": None,
                 "OUTPUT": str(output_path),
             }
+
+            # So that the output of a previous run cannot pass for this one
+            output_path.unlink(missing_ok=True)
 
             processing.run("pdal:merge", params)
 

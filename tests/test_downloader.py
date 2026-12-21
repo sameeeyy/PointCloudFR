@@ -1,7 +1,15 @@
 """Tests for downloader module."""
 
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
+
+TIFF = b"II*\x00" + b"\x00" * 2048
+LAZ = b"LASF" + b"\x00" * 2048
+ERROR_PAGE = b"<ServiceExceptionReport>" + b" " * 2048
 
 
 class TestSanitizeFilename:
@@ -68,7 +76,7 @@ class TestFileIntegrityValidation:
 
         d = Downloader(mock_logger, mock_feedback)
         valid_file = tmp_path / "valid.tif"
-        valid_file.write_bytes(b"x" * 2048)
+        valid_file.write_bytes(TIFF)
         result = d._validate_file_integrity(valid_file, expected_min_size=1024)
         assert result is True
 
@@ -144,3 +152,94 @@ class TestTempFileCleanup:
 
         # Should not raise
         d.cleanup_temp_files()
+
+
+@pytest.fixture
+def tile_server(monkeypatch):
+    """Local HTTP server; tests set `.status` and `.body` to choose the response."""
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(self.server.status)
+            self.send_header("Content-Length", str(len(self.server.body)))
+            self.end_headers()
+            self.wfile.write(self.server.body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.status, server.body = 200, TIFF
+    server.url = f"http://127.0.0.1:{server.server_port}/wms-r"
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    yield server
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+class TestDownloadFile:
+    """Test download_file against a real local HTTP server."""
+
+    @staticmethod
+    def _download(server, logger, feedback, folder, name="tile.tif", force=False):
+        from point_cloud_fr.core.downloader import Downloader
+
+        return Downloader(logger, feedback).download_file(
+            server.url, str(folder), None, force, name
+        )
+
+    @pytest.mark.parametrize("name, body", [("t.tif", TIFF), ("t.copc.laz", LAZ)])
+    def test_downloads_tile(
+        self, tile_server, mock_logger, mock_feedback, tmp_path, name, body
+    ):
+        tile_server.body = body
+        result = self._download(tile_server, mock_logger, mock_feedback, tmp_path, name)
+        assert result == (True, str(tmp_path / name))
+        assert [f.name for f in tmp_path.iterdir()] == [name]
+        assert (tmp_path / name).read_bytes() == body
+
+    def test_failed_forced_download_keeps_existing_file(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        existing = tmp_path / "tile.tif"
+        existing.write_bytes(TIFF)
+        tile_server.status = 404
+        result = self._download(
+            tile_server, mock_logger, mock_feedback, tmp_path, force=True
+        )
+        assert result == (False, "")
+        assert existing.exists()
+
+    def test_forced_download_replaces_existing_file(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        existing = tmp_path / "tile.tif"
+        existing.write_bytes(TIFF)
+        tile_server.body = TIFF + b"new"
+        result = self._download(
+            tile_server, mock_logger, mock_feedback, tmp_path, force=True
+        )
+        assert result == (True, str(existing))
+        assert existing.read_bytes() == TIFF + b"new"
+
+    @pytest.mark.parametrize("name", ["tile.tif", "tile.copc.laz"])
+    def test_rejects_error_page_sent_with_status_200(
+        self, tile_server, mock_logger, mock_feedback, tmp_path, name
+    ):
+        tile_server.body = ERROR_PAGE
+        result = self._download(tile_server, mock_logger, mock_feedback, tmp_path, name)
+        assert result == (False, "")
+        assert list(tmp_path.iterdir()) == []
+
+    def test_replaces_cached_error_page(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        cached = tmp_path / "tile.tif"
+        cached.write_bytes(ERROR_PAGE)
+        result = self._download(tile_server, mock_logger, mock_feedback, tmp_path)
+        assert result == (True, str(cached))
+        assert cached.read_bytes() == TIFF
