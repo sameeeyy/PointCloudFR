@@ -283,14 +283,14 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         self.logger.info(f"Downloaded {len(downloaded_files)}/{len(tiles)} files")
         return downloaded_files
 
-    def _merge(self, files, output_folder, data_type):
+    def _merge(self, files, output_folder, data_type, context):
         """Merge the files and return the merged one, or all of them on failure."""
         raster_utils = RasterUtils(self.logger)
         label = DATA_TYPE_OPTIONS[data_type].split(" (")[0]
         if data_type == POINT_CLOUD:
             self.logger.info("Merging point clouds...")
             merged_file = raster_utils.merge_point_clouds(
-                files, output_folder, f"merged_{label}.laz"
+                files, output_folder, f"merged_{label}.laz", context
             )
         else:
             self.logger.info("Merging rasters...")
@@ -386,7 +386,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
 
         if strategy == 1 and len(files) > 1:
-            files = self._merge(files, output_folder, data_type)
+            files = self._merge(files, output_folder, data_type, context)
         if load_layer:
             self._load_layers(files, data_type, context)
 

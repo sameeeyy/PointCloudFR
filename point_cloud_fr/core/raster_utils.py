@@ -40,13 +40,17 @@ class RasterUtils:
             QgsProcessingContext.LayerDetails(name, context.project()),
         )
 
-    def load_point_cloud_layer(self, file_path: str, context):
-        """Load a point cloud layer into QGIS project with classified renderer."""
-        name = Path(file_path).stem
+    @staticmethod
+    def _open_point_cloud(file_path: str) -> QgsPointCloudLayer:
         options = QgsPointCloudLayer.LayerOptions()
         options.skipIndexGeneration = True
         options.skipStatisticsCalculation = True
-        layer = QgsPointCloudLayer(file_path, name, "copc", options)
+        return QgsPointCloudLayer(file_path, Path(file_path).stem, "copc", options)
+
+    def load_point_cloud_layer(self, file_path: str, context):
+        """Load a point cloud layer into QGIS project with classified renderer."""
+        name = Path(file_path).stem
+        layer = self._open_point_cloud(file_path)
         if layer.isValid():
             renderer = QgsPointCloudClassifiedRenderer("Classification")
             renderer.setCategories(QgsPointCloudClassifiedRenderer.defaultCategories())
@@ -99,6 +103,7 @@ class RasterUtils:
         pc_files: list[str],
         output_folder: Path,
         output_filename: str,
+        context,
     ) -> str:
         """Merge point cloud files using PDAL via QGIS Processing."""
         try:
@@ -106,8 +111,11 @@ class RasterUtils:
 
             output_path = output_folder / output_filename
 
+            # Layers, not paths: QGIS 4.4 crashes when pdal:merge opens COPC files
+            # itself on a background thread
+            layers = [self._open_point_cloud(path) for path in pc_files]
             params = {
-                "LAYERS": [f"copc://{path}" for path in pc_files],
+                "LAYERS": layers,
                 "FILTER_EXPRESSION": "",
                 "FILTER_EXTENT": None,
                 "OUTPUT": str(output_path),
@@ -116,7 +124,13 @@ class RasterUtils:
             # So that the output of a previous run cannot pass for this one
             output_path.unlink(missing_ok=True)
 
-            processing.run("pdal:merge", params)
+            processing.run(
+                "pdal:merge",
+                params,
+                context=context,
+                feedback=self.logger.feedback,
+                is_child_algorithm=True,
+            )
 
             if output_path.exists():
                 self.logger.debug(

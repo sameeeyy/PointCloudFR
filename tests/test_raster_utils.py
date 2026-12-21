@@ -251,7 +251,7 @@ class TestMerge:
         output = tmp_path / "merged.laz"
         output.write_bytes(b"old")
 
-        def run(algorithm, params):
+        def run(algorithm, params, **kwargs):
             if pdal_works:  # a PDAL error does not always raise
                 Path(params["OUTPUT"]).write_bytes(b"new")
 
@@ -259,5 +259,26 @@ class TestMerge:
         processing.run.side_effect = run
         monkeypatch.setitem(sys.modules, "processing", processing)
         utils = RasterUtils(mock_logger)
-        result = utils.merge_point_clouds(["a", "b"], tmp_path, "merged.laz")
+        result = utils.merge_point_clouds(
+            ["a", "b"], tmp_path, "merged.laz", MagicMock()
+        )
         assert result == (str(output) if pdal_works else "")
+
+    def test_point_clouds_are_opened_without_statistics(
+        self, monkeypatch, mock_logger, tmp_path
+    ):
+        """QGIS crashes if pdal:merge opens COPC files itself on a worker thread."""
+        from point_cloud_fr.core import raster_utils
+
+        processing, context = MagicMock(), MagicMock()
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        with patch.object(raster_utils, "QgsPointCloudLayer") as layer_type:
+            layers = [MagicMock(), MagicMock()]
+            layer_type.side_effect = layers
+            utils = raster_utils.RasterUtils(mock_logger)
+            utils.merge_point_clouds(["a", "b"], tmp_path, "merged.laz", context)
+
+        assert layer_type.LayerOptions.return_value.skipStatisticsCalculation is True
+        call = processing.run.call_args
+        assert call.args[1]["LAYERS"] == layers
+        assert call.kwargs["context"] is context

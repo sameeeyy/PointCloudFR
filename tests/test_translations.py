@@ -23,7 +23,9 @@ def test_no_missing_or_obsolete_translation():
 
     root = ET.parse(PLUGIN / "i18n" / "PointCloudFR_fr.ts").getroot()
     translated = {
-        context.findtext("name"): {m.findtext("source") for m in context.iter("message")}
+        context.findtext("name"): {
+            m.findtext("source") for m in context.iter("message")
+        }
         for context in root.iter("context")
     }
     assert translated == {
