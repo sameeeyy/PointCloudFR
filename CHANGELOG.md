@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.4.0] - 2026-12-25
+
+**New features**
+
+* **Raster resolution**: Download MNT, MNS and MNH at 0.50 m (default), 1 m or 2 m. Guadeloupe is only available at 0.50 m.
+* **Dynamic list**: The resolutions offered follow the selected data type.
+
+**Improvements**
+
+* **Simpler dialog**: Technical settings are now under "Advanced Parameters", and the help gives the resolution of each data type.
+* **WFS errors**: Clearer message when the IGN server sends an invalid response.
+
 ## [2.3.3] - 2026-11-26
 
 **Improvements**
