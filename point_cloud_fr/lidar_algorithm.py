@@ -131,7 +131,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         self.addParameter(
             QgsProcessingParameterEnum(
                 self.RESOLUTION,
-                self.tr("Raster resolution (MNT, MNS and MNH only)"),
+                self.tr("Resolution of MNT, MNS and MNH (no effect on LIDAR)"),
                 options=[self.tr(option) for option in RESOLUTION_OPTIONS],
                 defaultValue=0,
             )
@@ -426,7 +426,13 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         geometries, crs = self._read_aoi(source)
         tiles = self._find_tiles(geometries, property_key, crs, strategy)
         files = []
-        if tiles and data_type != POINT_CLOUD:
+        if data_type == POINT_CLOUD:
+            if resolution != NATIVE_RESOLUTION:
+                self.logger.warning(
+                    "The resolution has no effect on LIDAR: "
+                    "downloading the full point clouds."
+                )
+        elif tiles:
             tiles, resolution = self._set_resolution(tiles, resolution)
         if tiles:
             files = self._download_tiles(

@@ -200,6 +200,13 @@ def test_download_point_clouds(run_algorithm):
         assert isinstance(layer.renderer(), QgsPointCloudClassifiedRenderer)
 
 
+def test_resolution_has_no_effect_on_point_clouds(run_algorithm):
+    run = run_algorithm(make_aoi(WEST_ONLY), DATA_TYPE=LIDAR, RESOLUTION=TWO_METERS)
+    assert run.ok, run.log
+    assert "The resolution has no effect on LIDAR" in run.log
+    assert names(run.files) == ["tile_west.copc.laz"]
+
+
 @pytest.mark.skipif(QGIS_3, reason="no pdal:merge in the QGIS 3 Docker images")
 def test_merge_point_clouds(run_algorithm):
     run = run_algorithm(make_aoi(BOTH_TILES), DATA_TYPE=LIDAR, MERGE_STRATEGY=MERGE_ALL)

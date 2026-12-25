@@ -389,6 +389,18 @@ class TestTileResolution:
         assert "BBOX=0,0,1000,1000" in tile["url"]
         assert tile["name"] == f"LHD_FXX_0650_6861_MNT_O_{code}_LAMB93_IGN69.tif"
 
+    def test_reunion_tile_follows_the_grid_of_the_server(self):
+        url = (
+            "https://x/wms-r?CRS=EPSG:2975&BBOX=345999.75,7660000.25,346999.75,"
+            "7661000.25&WIDTH=2000&HEIGHT=2000"
+        )
+        tile = {"url": url, "name": "tile.tif"}
+        assert (
+            "BBOX=346000.25,7659999.75,347000.25,7660999.75&WIDTH=1000"
+            in set_tile_resolution(tile, 1)["url"]
+        )
+        assert set_tile_resolution(tile, 0.5) == tile
+
     def test_native_resolution_changes_nothing(self):
         assert set_tile_resolution(self.WMS_TILE, 0.5) == self.WMS_TILE
 

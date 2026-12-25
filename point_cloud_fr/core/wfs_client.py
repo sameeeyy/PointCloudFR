@@ -8,6 +8,7 @@ from qgis.core import QgsGeometry
 
 from ..utils.config import (
     NATIVE_RESOLUTION,
+    SHIFTED_GRID_CRS,
     WFS_LAYER_NAME,
     WFS_PAGE_SIZE,
     WFS_URL,
@@ -17,6 +18,13 @@ from ..utils.config import (
 def resolution_code(resolution: float) -> str:
     """Write a resolution like IGN does in its file names (0.5 -> "0M50")."""
     return f"{resolution:.2f}".replace(".", "M")
+
+
+def _shift_bbox(match: re.Match) -> str:
+    """Move a BBOX one native pixel to the right and down."""
+    x_min, y_min, x_max, y_max = map(float, match[0].split(","))
+    step = NATIVE_RESOLUTION
+    return f"{x_min + step},{y_min - step},{x_max + step},{y_max - step}"
 
 
 def set_tile_resolution(tile: dict, resolution: float) -> Optional[dict]:
@@ -38,6 +46,8 @@ def set_tile_resolution(tile: dict, resolution: float) -> Optional[dict]:
         tile["url"],
         flags=re.IGNORECASE,
     )
+    if re.search(rf"[?&]CRS={SHIFTED_GRID_CRS}(&|$)", url, re.IGNORECASE):
+        url = re.sub(r"(?<=[?&]BBOX=)[^&]+", _shift_bbox, url, flags=re.IGNORECASE)
 
     # Another name, or the file of another resolution would be reused
     native, code = resolution_code(NATIVE_RESOLUTION), resolution_code(resolution)

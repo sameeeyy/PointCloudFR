@@ -29,12 +29,13 @@ Tiles cover 1 km x 1 km.
 
 ### Choosing a raster resolution
 
-| Resolution | Pixels per tile | Size per tile | |
-| :--- | :--- | :--- | :--- |
-| **0.50 m** | 2000 x 2000 | 16 MB | Native resolution of the IGN rasters (default) |
-| **1 m** | 1000 x 1000 | 4 MB | Average of 2 x 2 native pixels |
-| **2 m** | 500 x 500 | 1 MB | Average of 4 x 4 native pixels |
+| Resolution | Content |
+| :--- | :--- |
+| **0.50 m** | Native resolution of the IGN rasters (default) |
+| **1 m** | Average of 2 x 2 native pixels |
+| **2 m** | Average of 4 x 4 native pixels |
 
+- The choice applies to `MNT`, `MNS` and `MNH`. It has no effect on `LIDAR`: the full point cloud is always downloaded.
 - The IGN server computes the 1 m and 2 m rasters, so a coarser resolution also means a faster download.
 - The resolution is part of the file name (`0M50`, `1M00`, `2M00`): several resolutions can share an output folder.
 - Averaging smooths the highest and lowest values, such as treetops and roof edges. Keep 0.50 m to measure heights.
@@ -77,7 +78,7 @@ processing.run("PointCloudfr:download", {
 | :--- | :--- | :--- |
 | **Input AOI layer** | Layer that contains the area of interest | |
 | **Data type to download** | `MNT`, `MNS`, `MNH` or `LIDAR` | `MNT` |
-| **Raster resolution** | 0.50 m, 1 m or 2 m; ignored for `LIDAR` | 0.50 m |
+| **Resolution of MNT, MNS and MNH** | 0.50 m, 1 m or 2 m; no effect on `LIDAR` | 0.50 m |
 | **Strategy for multiple tiles** | *Download All*: keep separate tiles<br>*Merge All*: combine them into one file<br>*Most Coverage*: only the tile that covers most of the area | Download All |
 | **Load data after download** | Add the result to the project | Yes |
 | **Output folder** | Tiles go into its `downloads` subfolder, merged files at its root | Temporary folder |

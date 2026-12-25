@@ -37,11 +37,15 @@ POINT_CLOUD = 3  # index of LIDAR, the only type that is not a raster
 # 2 m, but subsamples them beyond (errors of several meters on the MNH at 5 m).
 NATIVE_RESOLUTION = 0.5  # meters
 RESOLUTION_OPTIONS = [
-    "0.50 m (native, 16 MB per tile)",
-    "1 m (4 MB per tile)",
-    "2 m (1 MB per tile)",
+    "0.50 m (native)",
+    "1 m",
+    "2 m",
 ]
 RESOLUTIONS = [NATIVE_RESOLUTION, 1.0, 2.0]  # meters, same order
+
+# CRS where the averaged grids start one native pixel to the right of and below the
+# tiles (La Réunion): asked on the tile itself, they would be misplaced by 0.50 m
+SHIFTED_GRID_CRS = "EPSG:2975"
 
 # --- Merge Strategy Definitions ---
 STRATEGY_OPTIONS = [

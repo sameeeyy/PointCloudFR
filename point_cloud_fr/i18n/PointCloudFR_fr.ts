@@ -149,23 +149,23 @@ Dépôt : https://github.com/sameeeyy/PointCloudFR
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>Raster resolution (MNT, MNS and MNH only)</source>
-        <translation>Résolution des rasters (MNT, MNS et MNH uniquement)</translation>
+        <source>Resolution of MNT, MNS and MNH (no effect on LIDAR)</source>
+        <translation>Résolution des MNT, MNS et MNH (sans effet sur LIDAR)</translation>
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>0.50 m (native, 16 MB per tile)</source>
-        <translation>0,50 m (natif, 16 Mo par tuile)</translation>
+        <source>0.50 m (native)</source>
+        <translation>0,50 m (natif)</translation>
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>1 m (4 MB per tile)</source>
-        <translation>1 m (4 Mo par tuile)</translation>
+        <source>1 m</source>
+        <translation>1 m</translation>
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>2 m (1 MB per tile)</source>
-        <translation>2 m (1 Mo par tuile)</translation>
+        <source>2 m</source>
+        <translation>2 m</translation>
     </message>
 </context>
 <context>
