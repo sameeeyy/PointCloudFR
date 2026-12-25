@@ -147,12 +147,17 @@ class TestProcessAlgorithmDownloads:
     def run(self, monkeypatch, mock_logger, mock_feedback, tmp_path):
         from point_cloud_fr import lidar_algorithm as module
 
-        def _run(failing=(), merge_strategy=0, merged="merged.tif"):
+        def _run(failing=(), merge_strategy=0, merged="merged.tif", cancel_merge=False):
             tiles = [{"name": f"t{i}.tif", "url": f"http://x/{i}"} for i in range(3)]
             raster_utils = MagicMock()
             raster_utils.filter_intersecting_tiles.return_value = tiles
             raster_utils.select_best_tiles.return_value = tiles
-            raster_utils.merge_rasters_gdal.return_value = merged
+
+            def merge(*args):
+                mock_feedback.isCanceled.return_value = cancel_merge
+                return merged
+
+            raster_utils.merge_rasters_gdal.side_effect = merge
 
             def download(self, url, folder, name, tracker, force):
                 return "" if name in failing else name
@@ -212,3 +217,15 @@ class TestProcessAlgorithmDownloads:
         assert sorted(result["OUTPUT_FILES"].split(";")) == expected
         calls = [call.args for call in raster_utils.load_raster_layer.call_args_list]
         assert sorted(name for name, _ in calls) == expected
+
+    @pytest.mark.parametrize("merged", ["merged.tif", ""])
+    def test_cancel_during_merge_returns_and_loads_nothing(
+        self, run, mock_feedback, merged
+    ):
+        result, raster_utils, _ = run(
+            merge_strategy=1, merged=merged, cancel_merge=True
+        )
+        assert result["OUTPUT_FILES"] == ""
+        assert "OUTPUT_FILE" not in result
+        raster_utils.load_raster_layer.assert_not_called()
+        mock_feedback.pushWarning.assert_not_called()  # not a failed merge

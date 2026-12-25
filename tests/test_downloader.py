@@ -1,7 +1,9 @@
 """Tests for downloader module."""
 
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -37,6 +39,14 @@ def test_disk_space(mock_logger, tmp_path, free_mb, expected):
         assert downloader.has_enough_disk_space(tmp_path, 1024, mock_logger) is expected
 
 
+def test_unreadable_disk_space_does_not_abort(mock_logger, mock_feedback, tmp_path):
+    from point_cloud_fr.core import downloader
+
+    with patch.object(downloader.shutil, "disk_usage", side_effect=OSError("no")):
+        assert downloader.has_enough_disk_space(tmp_path, 1024, mock_logger) is True
+    mock_feedback.pushWarning.assert_called_once()
+
+
 def test_progress_counts_completed_and_partial_files(mock_feedback):
     from point_cloud_fr.core.downloader import DownloadProgressTracker
 
@@ -58,6 +68,7 @@ def tile_server(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            self.server.requests += 1
             self.send_response(self.server.status)
             self.send_header("Content-Length", str(len(self.server.body)))
             self.end_headers()
@@ -67,7 +78,7 @@ def tile_server(monkeypatch):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.status, server.body = 200, TIFF
+    server.status, server.body, server.requests = 200, TIFF, 0
     server.url = f"http://127.0.0.1:{server.server_port}/wms-r"
     thread = threading.Thread(target=server.serve_forever, args=(0.01,))
     thread.start()
@@ -119,6 +130,52 @@ class TestDownloadFile:
         result = self._download(
             tile_server, mock_logger, mock_feedback, tmp_path, force=True
         )
+        assert result == str(existing)
+        assert existing.read_bytes() == TIFF + b"new"
+
+    def _assert_locked_file_is_kept(self, server, logger, feedback, folder):
+        existing = folder / "tile.tif"
+        assert self._download(server, logger, feedback, folder, force=True) == ""
+        assert server.requests == 0  # no point in downloading what cannot be saved
+        assert existing.read_bytes() == TIFF
+        assert "layer" in feedback.reportError.call_args.args[0]
+
+    def test_file_in_use_is_reported_before_downloading(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        (tmp_path / "tile.tif").write_bytes(TIFF)
+        with patch.object(Path, "replace", side_effect=PermissionError("in use")):
+            self._assert_locked_file_is_kept(
+                tile_server, mock_logger, mock_feedback, tmp_path
+            )
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+    def test_open_file_is_reported_before_downloading(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        (tmp_path / "tile.tif").write_bytes(TIFF)
+        with open(tmp_path / "tile.tif", "rb"):
+            self._assert_locked_file_is_kept(
+                tile_server, mock_logger, mock_feedback, tmp_path
+            )
+
+    def test_briefly_locked_file_is_replaced(
+        self, tile_server, mock_logger, mock_feedback, tmp_path
+    ):
+        existing = tmp_path / "tile.tif"
+        existing.write_bytes(TIFF)
+        tile_server.body = TIFF + b"new"
+        replace, failures = Path.replace, [PermissionError("antivirus")]
+
+        def flaky_replace(path, target):
+            if path != existing and failures:
+                raise failures.pop()
+            return replace(path, target)
+
+        with patch.object(Path, "replace", flaky_replace):
+            result = self._download(
+                tile_server, mock_logger, mock_feedback, tmp_path, force=True
+            )
         assert result == str(existing)
         assert existing.read_bytes() == TIFF + b"new"
 

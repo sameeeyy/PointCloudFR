@@ -299,6 +299,8 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             )
         if merged_file:
             return [merged_file]
+        if self.feedback.isCanceled():
+            return []
         self.logger.warning("Merge failed, using individual files")
         return files
 
@@ -382,11 +384,11 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             files = self._download_tiles(
                 tiles, downloads_dir, max_downloads, force_download
             )
+        if strategy == 1 and len(files) > 1 and not self.feedback.isCanceled():
+            files = self._merge(files, output_folder, data_type, context)
         if not files or self.feedback.isCanceled():
             return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
 
-        if strategy == 1 and len(files) > 1:
-            files = self._merge(files, output_folder, data_type, context)
         if load_layer:
             self._load_layers(files, data_type, context)
 

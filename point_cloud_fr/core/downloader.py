@@ -1,6 +1,7 @@
 import re
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -51,7 +52,11 @@ class DownloadProgressTracker:
 
 
 def has_enough_disk_space(directory: Path, required_mb: int, logger) -> bool:
-    available_mb = shutil.disk_usage(directory).free / (1024 * 1024)
+    try:
+        available_mb = shutil.disk_usage(directory).free / (1024 * 1024)
+    except OSError as e:  # some network drives do not report it
+        logger.warning(f"Could not check disk space: {e}")
+        return True
     if available_mb < required_mb:
         logger.error(
             f"Insufficient disk space. Required: {required_mb}MB, "
@@ -65,6 +70,21 @@ def sanitize_filename(filename: str) -> str:
     """Make a filename valid on Windows, and at most 200 characters long."""
     path = Path(re.sub(r'[<>:"/\\|?*&\x00-\x1f]', "_", filename))
     return path.stem[: 200 - len(path.suffix)] + path.suffix
+
+
+def replace_file(source: Path, target: Path):
+    """Move source over target, waiting for a brief lock (antivirus) to end."""
+    for attempt in range(3):
+        try:
+            source.replace(target)
+            return
+        except PermissionError as e:
+            if attempt == 2:
+                raise PermissionError(
+                    f"cannot replace {target}: {e}. "
+                    f"If it is open in QGIS, remove its layer from the project."
+                ) from e
+            time.sleep(0.1)
 
 
 class Downloader:
@@ -117,13 +137,18 @@ class Downloader:
                     self.logger.info(f"Using existing valid file: {output_file}")
                     return str(output_file)
 
+            if output_file.exists():
+                # Windows refuses to rename a file in use, even to its own name:
+                # find out before downloading
+                replace_file(output_file, output_file)
+
             if not self._fetch(url, temp_file, progress_tracker):
                 return ""
             if not self._is_valid_file(temp_file):
                 return ""
 
             # An existing file is only replaced once its new version is complete
-            temp_file.replace(output_file)
+            replace_file(temp_file, output_file)
             self.logger.debug(f"Successfully downloaded: {output_file}")
             return str(output_file)
         except Exception as e:

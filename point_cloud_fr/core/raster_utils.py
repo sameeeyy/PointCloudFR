@@ -124,13 +124,22 @@ class RasterUtils:
             # So that the output of a previous run cannot pass for this one
             output_path.unlink(missing_ok=True)
 
-            processing.run(
-                "pdal:merge",
-                params,
-                context=context,
-                feedback=self.logger.feedback,
-                is_child_algorithm=True,
-            )
+            feedback = self.logger.feedback
+            try:
+                processing.run(
+                    "pdal:merge",
+                    params,
+                    context=context,
+                    feedback=feedback,
+                    is_child_algorithm=True,
+                )
+            finally:
+                # pdal:merge returns normally when canceled, with a truncated file
+                if feedback.isCanceled():
+                    output_path.unlink(missing_ok=True)
+
+            if feedback.isCanceled():
+                return ""
 
             if output_path.exists():
                 self.logger.debug(

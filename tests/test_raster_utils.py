@@ -264,6 +264,31 @@ class TestMerge:
         )
         assert result == (str(output) if pdal_works else "")
 
+    @pytest.mark.parametrize("error", [None, RuntimeError("killed")])
+    def test_canceled_point_cloud_merge_leaves_no_file(
+        self, monkeypatch, mock_logger, mock_feedback, tmp_path, error
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        output = tmp_path / "merged.laz"
+
+        def run(algorithm, params, **kwargs):
+            # pdal:merge is killed, and returns normally, when canceled
+            output.write_bytes(b"incomplete")
+            mock_feedback.isCanceled.return_value = True
+            if error:
+                raise error
+
+        processing = MagicMock()
+        processing.run.side_effect = run
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_point_clouds(
+            ["a", "b"], tmp_path, "merged.laz", MagicMock()
+        )
+        assert result == ""
+        assert not output.exists()
+
     def test_point_clouds_are_opened_without_statistics(
         self, monkeypatch, mock_logger, tmp_path
     ):
