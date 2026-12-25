@@ -56,28 +56,24 @@ def query_wfs_tiles(
     aoi_geometry: QgsGeometry,
     property_key: str,
     logger,
-    territory: dict,
+    crs: str,
     proxies: dict = None,
     verify_ssl: bool = True,
 ) -> list[dict]:
-    """Query WFS service with pagination using the appropriate CRS for the detected territory.
+    """Query WFS service with pagination in the native CRS of the territory.
 
-    The aoi_geometry must already be projected into the territory's native CRS
-    before calling this function.
+    The aoi_geometry must already be projected into that CRS (e.g. "EPSG:2154").
 
     Raises RuntimeError on any network or parsing failure: a partial tile list
     would silently produce an incomplete download.
     """
-    territory_srsname = territory["srsname"]
-    territory_urn = territory["urn"]
-
-    logger.debug(f"WFS query — property: {property_key}, CRS: {territory_srsname}")
+    logger.debug(f"WFS query — property: {property_key}, CRS: {crs}")
 
     bbox = aoi_geometry.boundingBox()
     bbox_str = (
         f"{bbox.xMinimum()},{bbox.yMinimum()},"
         f"{bbox.xMaximum()},{bbox.yMaximum()},"
-        f"{territory_urn}"
+        f"urn:ogc:def:crs:{crs.replace(':', '::')}"
     )
     logger.debug(f"BBOX: {bbox_str}")
 
@@ -92,7 +88,7 @@ def query_wfs_tiles(
             "REQUEST": "GetFeature",
             "TYPENAME": WFS_LAYER_NAME,
             "OUTPUTFORMAT": "application/json",
-            "SRSNAME": territory_srsname,
+            "SRSNAME": crs,
             "BBOX": bbox_str,
             "COUNT": WFS_PAGE_SIZE,
             "STARTINDEX": start_index,

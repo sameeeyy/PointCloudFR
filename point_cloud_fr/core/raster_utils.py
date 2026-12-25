@@ -5,11 +5,9 @@ from qgis.core import (
     QgsPointCloudClassifiedRenderer,
     QgsPointCloudLayer,
     QgsPointXY,
-    QgsProject,
+    QgsProcessingContext,
     QgsRasterLayer,
 )
-
-from ..utils.config import STRATEGY_OPTIONS
 
 
 def _tile_geometry(tile: dict) -> QgsGeometry:
@@ -27,55 +25,48 @@ class RasterUtils:
     def __init__(self, logger):
         self.logger = logger
 
-    def load_point_cloud_layer(self, file_path: str) -> bool:
+    def _load_on_completion(self, layer, name: str, context):
+        """Let Processing add the layer to the project, on the main thread.
+
+        The algorithm usually runs on a background thread, where touching
+        QgsProject can crash QGIS.
+        """
+        if not layer.isValid():
+            self.logger.error(f"Failed to load layer {name}")
+            return
+        layer = context.temporaryLayerStore().addMapLayer(layer)
+        context.addLayerToLoadOnCompletion(
+            layer.id(),
+            QgsProcessingContext.LayerDetails(name, context.project()),
+        )
+
+    @staticmethod
+    def _open_point_cloud(file_path: str) -> QgsPointCloudLayer:
+        options = QgsPointCloudLayer.LayerOptions()
+        options.skipIndexGeneration = True
+        options.skipStatisticsCalculation = True
+        return QgsPointCloudLayer(file_path, Path(file_path).stem, "copc", options)
+
+    def load_point_cloud_layer(self, file_path: str, context):
         """Load a point cloud layer into QGIS project with classified renderer."""
-        try:
-            layer_name = Path(file_path).stem
-            self.logger.debug(f"Loading point cloud layer: {layer_name}")
-
-            options = QgsPointCloudLayer.LayerOptions()
-            options.skipIndexGeneration = True
-            options.skipStatisticsCalculation = True
-
-            layer = QgsPointCloudLayer(file_path, layer_name, "copc", options)
-            if not layer.isValid():
-                self.logger.error(f"Failed to create valid layer from {file_path}")
-                return False
-
+        name = Path(file_path).stem
+        layer = self._open_point_cloud(file_path)
+        if layer.isValid():
             renderer = QgsPointCloudClassifiedRenderer("Classification")
             renderer.setCategories(QgsPointCloudClassifiedRenderer.defaultCategories())
             layer.setRenderer(renderer)
+        self._load_on_completion(layer, name, context)
 
-            QgsProject.instance().addMapLayer(layer)
-            self.logger.debug(f"Loaded point cloud layer: {layer_name}")
-            return True
-        except Exception as e:
-            self.logger.error(f"Error loading point cloud layer: {str(e)}")
-            return False
-
-    def load_raster_layer(self, file_path: str, data_type: int) -> bool:
-        """Load a raster layer into QGIS project with appropriate styling."""
-        try:
-            layer_name = Path(file_path).stem
-            self.logger.debug(f"Loading raster layer: {layer_name}")
-
-            layer = QgsRasterLayer(file_path, layer_name)
-            if not layer.isValid():
-                self.logger.error(f"Failed to create valid layer from {file_path}")
-                return False
-
-            QgsProject.instance().addMapLayer(layer)
-            self.logger.debug(f"Loaded raster layer: {layer_name}")
-            return True
-        except Exception as e:
-            self.logger.error(f"Error loading raster layer: {str(e)}")
-            return False
+    def load_raster_layer(self, file_path: str, context):
+        """Load a raster layer into QGIS project."""
+        name = Path(file_path).stem
+        self._load_on_completion(QgsRasterLayer(file_path, name), name, context)
 
     def merge_rasters_gdal(
         self,
         raster_files: list[str],
         output_folder: Path,
-        output_filename: str = "merged_output.tif",
+        output_filename: str,
     ) -> str:
         """Merge raster .tif files using GDAL Python API."""
         try:
@@ -89,15 +80,18 @@ class RasterUtils:
                 outputType=gdal.GDT_Float32,
             )
 
-            gdal.Warp(str(output_path), raster_files, options=options)
+            # None means failure: checking that the file exists is not enough,
+            # it may come from a previous run
+            dataset = gdal.Warp(str(output_path), raster_files, options=options)
 
-            if output_path.exists():
+            if dataset is not None:
+                dataset = None  # closes the file, which writes it to disk
                 self.logger.debug(
                     f"Merged {len(raster_files)} raster files to: {output_path}"
                 )
                 return str(output_path)
             else:
-                self.logger.error("GDAL merge completed but output file not found")
+                self.logger.error(f"GDAL merge failed: {gdal.GetLastErrorMsg()}")
                 return ""
 
         except Exception as e:
@@ -108,7 +102,8 @@ class RasterUtils:
         self,
         pc_files: list[str],
         output_folder: Path,
-        output_filename: str = "merged_output.laz",
+        output_filename: str,
+        context,
     ) -> str:
         """Merge point cloud files using PDAL via QGIS Processing."""
         try:
@@ -116,14 +111,35 @@ class RasterUtils:
 
             output_path = output_folder / output_filename
 
+            # Layers, not paths: QGIS 4.4 crashes when pdal:merge opens COPC files
+            # itself on a background thread
+            layers = [self._open_point_cloud(path) for path in pc_files]
             params = {
-                "LAYERS": [f"copc://{path}" for path in pc_files],
+                "LAYERS": layers,
                 "FILTER_EXPRESSION": "",
                 "FILTER_EXTENT": None,
                 "OUTPUT": str(output_path),
             }
 
-            processing.run("pdal:merge", params)
+            # So that the output of a previous run cannot pass for this one
+            output_path.unlink(missing_ok=True)
+
+            feedback = self.logger.feedback
+            try:
+                processing.run(
+                    "pdal:merge",
+                    params,
+                    context=context,
+                    feedback=feedback,
+                    is_child_algorithm=True,
+                )
+            finally:
+                # pdal:merge returns normally when canceled, with a truncated file
+                if feedback.isCanceled():
+                    output_path.unlink(missing_ok=True)
+
+            if feedback.isCanceled():
+                return ""
 
             if output_path.exists():
                 self.logger.debug(
@@ -142,72 +158,22 @@ class RasterUtils:
         self, tiles: list[dict], aoi_geometry: QgsGeometry
     ) -> list[dict]:
         """Filter tiles that actually intersect with AOI geometry."""
-        try:
-            intersecting_tiles = []
-            for tile in tiles:
-                if "geometry" in tile and tile["geometry"]:
-                    try:
-                        tile_geom = _tile_geometry(tile)
-
-                        if tile_geom.intersects(aoi_geometry):
-                            intersecting_tiles.append(tile)
-                    except Exception as e:
-                        self.logger.debug(f"Error processing tile geometry: {e}")
-                        intersecting_tiles.append(tile)
-
-            self.logger.debug(
-                f"Filtered to {len(intersecting_tiles)} intersecting tiles"
-            )
-            return intersecting_tiles
-        except Exception as e:
-            self.logger.error(f"Error filtering intersecting tiles: {str(e)}")
-            return tiles
+        return [
+            tile
+            for tile in tiles
+            if tile["geometry"] and _tile_geometry(tile).intersects(aoi_geometry)
+        ]
 
     def select_best_tiles(
         self, tiles: list[dict], aoi_geometry: QgsGeometry, strategy: int
     ) -> list[dict]:
-        """Select tiles based on strategy with improved coverage calculation."""
-        if not tiles:
-            self.logger.warning("No tiles provided for selection")
-            return []
-
-        if len(tiles) == 1:
+        """Select all tiles, or only the best one with "Use Most Coverage"."""
+        if strategy != 2 or len(tiles) < 2:
             return tiles
 
-        if strategy in (0, 1):  # Download All or Merge All
-            self.logger.debug(
-                f"Using all {len(tiles)} tiles (strategy: {STRATEGY_OPTIONS[strategy]})"
-            )
-            return tiles
-
-        # Use Most Coverage (strategy == 2)
-        try:
-            max_area = 0
-            best_tile = None
-
-            for tile in tiles:
-                if "geometry" in tile and tile["geometry"]:
-                    try:
-                        tile_geom = _tile_geometry(tile)
-
-                        intersection = tile_geom.intersection(aoi_geometry)
-                        area = intersection.area()
-
-                        if area > max_area:
-                            max_area = area
-                            best_tile = tile
-                    except Exception as e:
-                        self.logger.debug(f"Error processing tile for coverage: {e}")
-
-            if best_tile:
-                self.logger.debug(f"Selected best tile: {best_tile['name']}")
-                return [best_tile]
-
-            self.logger.warning(
-                "No valid intersection found — falling back to first tile"
-            )
-            return tiles[:1]
-
-        except Exception as e:
-            self.logger.error(f"Error selecting best tile: {str(e)}")
-            return tiles[:1]
+        best_tile = max(
+            tiles,
+            key=lambda tile: _tile_geometry(tile).intersection(aoi_geometry).area(),
+        )
+        self.logger.debug(f"Selected best tile: {best_tile['name']}")
+        return [best_tile]

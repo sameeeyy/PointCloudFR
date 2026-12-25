@@ -1,10 +1,9 @@
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
-    QgsGeometry,
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingException,
@@ -20,7 +19,11 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QCoreApplication
 
-from .core.downloader import Downloader, DownloadProgressTracker
+from .core.downloader import (
+    Downloader,
+    DownloadProgressTracker,
+    has_enough_disk_space,
+)
 from .core.raster_utils import RasterUtils
 from .core.wfs_client import query_wfs_tiles
 from .utils.config import (
@@ -28,6 +31,7 @@ from .utils.config import (
     DATA_TYPE_PROPERTY_MAP,
     MAX_TILES_RECOMMENDED,
     MIN_DISK_SPACE_MB,
+    POINT_CLOUD,
     STRATEGY_OPTIONS,
     WFS_URL,
     get_qgis_proxies,
@@ -103,7 +107,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             QgsProcessingParameterEnum(
                 self.DATA_TYPE,
                 self.tr("Data type to download"),
-                options=DATA_TYPE_OPTIONS,
+                options=[self.tr(option) for option in DATA_TYPE_OPTIONS],
                 defaultValue=0,
             )
         )
@@ -127,7 +131,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             QgsProcessingParameterEnum(
                 self.MERGE_STRATEGY,
                 self.tr("Strategy for multiple tiles"),
-                options=STRATEGY_OPTIONS,
+                options=[self.tr(option) for option in STRATEGY_OPTIONS],
                 defaultValue=0,
             )
         )
@@ -166,21 +170,9 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             )
         )
 
-    def _collect_geometries(self, source, transform=None):
-        """Collect and optionally reproject all valid geometries from the source layer."""
-        geometries = []
-        for feature in source.getFeatures():
-            geom = feature.geometry()
-            if geom and not geom.isEmpty():
-                geom_copy = QgsGeometry(geom)
-                if transform:
-                    geom_copy.transform(transform)
-                geometries.append(geom_copy)
-        return geometries
-
-    def _query_tiles_for_geometries(self, geometries, property_key, territory):
+    def _query_tiles_for_geometries(self, geometries, property_key, crs):
         """Query WFS for each geometry individually and deduplicate tiles by name."""
-        all_tiles = {}  # key = tile name → deduplicates automatically
+        all_tiles = {}
         total = len(geometries)
 
         for i, geom in enumerate(geometries):
@@ -191,256 +183,148 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                 self.logger.info(f"Searching tiles for feature {i + 1}/{total}...")
 
             tiles = query_wfs_tiles(
-                geom,
-                property_key,
-                self.logger,
-                territory,
-                self.proxies,
-                self.verify_ssl,
+                geom, property_key, self.logger, crs, self.proxies, self.verify_ssl
             )
             for tile in tiles:
                 all_tiles[tile["name"]] = tile
 
         return list(all_tiles.values())
 
+    def _read_aoi(self, source):
+        """Return the non-empty AOI geometries, in the native CRS of their territory."""
+        geometries = [
+            feature.geometry()
+            for feature in source.getFeatures()
+            if feature.hasGeometry() and not feature.geometry().isEmpty()
+        ]
+        if not geometries:
+            raise QgsProcessingException("No valid geometries found in input layer")
+
+        source_crs = source.sourceCrs()
+        crs = detect_territory(geometries[0], source_crs, self.logger)
+        if source_crs.authid() != crs:
+            self.logger.debug(f"Reprojecting from {source_crs.authid()} to {crs}")
+            transform = QgsCoordinateTransform(
+                source_crs, QgsCoordinateReferenceSystem(crs), QgsProject.instance()
+            )
+            for geometry in geometries:
+                geometry.transform(transform)
+        return geometries, crs
+
+    def _find_tiles(self, geometries, property_key, crs, strategy):
+        """Return the tiles to download for the AOI."""
+        self.logger.info("Searching for tiles...")
+        tiles = self._query_tiles_for_geometries(geometries, property_key, crs)
+
+        combined_aoi = geometries[0]
+        for geometry in geometries[1:]:
+            combined_aoi = combined_aoi.combine(geometry)
+
+        raster_utils = RasterUtils(self.logger)
+        tiles = raster_utils.filter_intersecting_tiles(tiles, combined_aoi)
+        if not tiles:
+            self.logger.info("No tiles found for this area")
+            return []
+
+        self.logger.info(f"Found {len(tiles)} tiles")
+        if len(tiles) > MAX_TILES_RECOMMENDED:
+            self.logger.warning(
+                f"Large download: {len(tiles)} tiles. "
+                f"Consider splitting your AOI into smaller areas."
+            )
+        return raster_utils.select_best_tiles(tiles, combined_aoi, strategy)
+
+    def _download_tiles(self, tiles, folder, max_downloads, force_download):
+        """Download the tiles in parallel and return their paths.
+
+        Raises if any tile is missing: a partial result would leave holes in the
+        merge or the project.
+        """
+        self.logger.info(f"Downloading {len(tiles)} tiles...")
+        downloader = Downloader(
+            self.logger, self.feedback, self.proxies, self.verify_ssl
+        )
+        tracker = DownloadProgressTracker(self.feedback, len(tiles))
+        downloaded_files = []
+        failed_tiles = []
+
+        with ThreadPoolExecutor(max_workers=max_downloads) as executor:
+            futures = {
+                executor.submit(
+                    downloader.download_file,
+                    tile["url"],
+                    folder,
+                    tile["name"],
+                    tracker,
+                    force_download,
+                ): tile
+                for tile in tiles
+            }
+            for future in as_completed(futures):
+                if self.feedback.isCanceled():
+                    self.logger.info("Cancellation requested — stopping downloads...")
+                    executor.shutdown(cancel_futures=True)
+                    return []
+
+                tile = futures[future]
+                file_path = future.result()
+                if file_path:
+                    downloaded_files.append(file_path)
+                else:
+                    failed_tiles.append(tile["name"])
+                tracker.mark_file_completed(tile["url"])
+
+        if failed_tiles:
+            raise QgsProcessingException(
+                f"{len(failed_tiles)}/{len(tiles)} tiles could not be downloaded: "
+                f"{', '.join(sorted(failed_tiles))}\n"
+                f"Run again to retry: tiles already downloaded are kept."
+            )
+        self.logger.info(f"Downloaded {len(downloaded_files)}/{len(tiles)} files")
+        return downloaded_files
+
+    def _merge(self, files, output_folder, data_type, context):
+        """Merge the files and return the merged one, or all of them on failure."""
+        raster_utils = RasterUtils(self.logger)
+        label = DATA_TYPE_OPTIONS[data_type].split(" (")[0]
+        if data_type == POINT_CLOUD:
+            self.logger.info("Merging point clouds...")
+            merged_file = raster_utils.merge_point_clouds(
+                files, output_folder, f"merged_{label}.laz", context
+            )
+        else:
+            self.logger.info("Merging rasters...")
+            merged_file = raster_utils.merge_rasters_gdal(
+                files, output_folder, f"merged_{label}.tif"
+            )
+        if merged_file:
+            return [merged_file]
+        if self.feedback.isCanceled():
+            return []
+        self.logger.warning("Merge failed, using individual files")
+        return files
+
+    def _load_layers(self, files, data_type, context):
+        """Load the files into the project."""
+        self.logger.info("Loading layers into project...")
+        raster_utils = RasterUtils(self.logger)
+        for file_path in files:
+            if data_type != POINT_CLOUD:
+                raster_utils.load_raster_layer(file_path, context)
+            elif file_path.lower().endswith(".copc.laz"):
+                raster_utils.load_point_cloud_layer(file_path, context)
+            else:
+                self.logger.warning(
+                    "Auto-loading is disabled for merged point cloud files. "
+                    "Drag and drop the file into QGIS to visualize."
+                )
+
     def processAlgorithm(self, parameters, context, feedback):
         """Main processing algorithm with WFS integration."""
         self.feedback = feedback
         self.logger = LidarLogger(feedback)
-        raster_utils = RasterUtils(self.logger)
-        downloader = Downloader(self.logger, feedback)
-
         try:
-            source = self.parameterAsSource(parameters, self.INPUT, context)
-            data_type = self.parameterAsEnum(parameters, self.DATA_TYPE, context)
-            max_downloads = self.parameterAsInt(parameters, self.MAX_DOWNLOADS, context)
-            force_download = self.parameterAsBool(
-                parameters, self.FORCE_DOWNLOAD, context
-            )
-            merge_strategy = self.parameterAsEnum(
-                parameters, self.MERGE_STRATEGY, context
-            )
-            load_layer = self.parameterAsBool(parameters, self.LOAD_LAYER, context)
-            self.verify_ssl = downloader.verify_ssl = self.parameterAsBool(
-                parameters, self.VERIFY_SSL, context
-            )
-            if not self.verify_ssl:
-                self.logger.warning(
-                    "SSL certificate verification is disabled: "
-                    "downloads are not protected against tampering."
-                )
-
-            property_key = DATA_TYPE_PROPERTY_MAP.get(data_type)
-            if not property_key:
-                raise QgsProcessingException(f"Invalid data type: {data_type}")
-
-            data_type_label = DATA_TYPE_OPTIONS[data_type].split(" (")[0]
-            self.logger.info(f"Downloading {data_type_label} data...")
-
-            self.logger.debug(f"Data type property: {property_key}")
-            self.logger.debug(f"Max concurrent downloads: {max_downloads}")
-            self.logger.debug(f"Force download: {force_download}")
-            self.logger.debug(f"Merge strategy: {STRATEGY_OPTIONS[merge_strategy]}")
-
-            # --- Output folder setup ---
-            output_folder = Path(
-                self.parameterAsString(parameters, self.OUTPUT_FOLDER, context)
-            )
-            try:
-                output_folder.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                raise QgsProcessingException(
-                    f"Cannot create output folder '{output_folder}': {e}"
-                ) from e
-
-            downloads_dir = output_folder / "downloads"
-            downloads_dir.mkdir(exist_ok=True)
-            self.logger.debug(f"Output directory: {downloads_dir}")
-
-            # --- Disk space check (once) ---
-            if not downloader.check_disk_space(output_folder, MIN_DISK_SPACE_MB):
-                raise QgsProcessingException("Insufficient disk space")
-
-            # --- Collect all geometries from input layer ---
-            source_crs = source.sourceCrs()
-            # First *valid* geometry: an empty first feature must not force Métropole
-            first_geom = next(
-                (
-                    f.geometry()
-                    for f in source.getFeatures()
-                    if f.hasGeometry() and not f.geometry().isEmpty()
-                ),
-                QgsGeometry(),
-            )
-            territory = detect_territory(
-                first_geom,
-                source_crs,
-                self.logger,
-            )
-            target_crs = QgsCoordinateReferenceSystem(territory["srsname"])
-
-            transform = None
-            if source_crs.authid() != territory["srsname"]:
-                self.logger.debug(
-                    f"Reprojecting from {source_crs.authid()} to {territory['srsname']}"
-                )
-                transform = QgsCoordinateTransform(
-                    source_crs, target_crs, QgsProject.instance()
-                )
-
-            geometries = self._collect_geometries(source, transform)
-            if not geometries:
-                raise QgsProcessingException("No valid geometries found in input layer")
-
-            self.logger.debug(f"Processing {len(geometries)} feature(s)")
-
-            # shortcut: proxy resolved once for the WFS host; tiles are served from the same host
-            self.proxies = downloader.proxies = get_qgis_proxies(WFS_URL)
-            if self.proxies:
-                self.logger.debug("Using proxy from QGIS network settings")
-
-            # --- Query WFS for each feature, deduplicate ---
-            self.logger.info("Searching for tiles...")
-            wfs_tiles = self._query_tiles_for_geometries(
-                geometries, property_key, territory
-            )
-
-            if not wfs_tiles:
-                self.logger.info("No tiles found for this area")
-                return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
-
-            # --- Filter tiles that actually intersect the AOI ---
-            combined_aoi = geometries[0]
-            for g in geometries[1:]:
-                combined_aoi = combined_aoi.combine(g)
-
-            intersecting_tiles = raster_utils.filter_intersecting_tiles(
-                wfs_tiles, combined_aoi
-            )
-            if not intersecting_tiles:
-                self.logger.info("No tiles intersect with AOI")
-                return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
-
-            self.logger.info(f"Found {len(intersecting_tiles)} tiles")
-
-            if len(intersecting_tiles) > MAX_TILES_RECOMMENDED:
-                self.logger.warning(
-                    f"Large download: {len(intersecting_tiles)} tiles. "
-                    f"Consider splitting your AOI into smaller areas."
-                )
-
-            selected_tiles = raster_utils.select_best_tiles(
-                intersecting_tiles, combined_aoi, merge_strategy
-            )
-
-            # --- Download ---
-            progress_tracker = DownloadProgressTracker(feedback)
-            progress_tracker.set_total_files(len(selected_tiles))
-
-            total_files = len(selected_tiles)
-            self.logger.info(f"Downloading {total_files} tiles...")
-
-            downloaded_files = []
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=max_downloads
-            ) as executor:
-                futures = {
-                    executor.submit(
-                        downloader.download_file,
-                        tile["url"],
-                        str(downloads_dir),
-                        progress_tracker,
-                        force_download,
-                        tile["name"],
-                    ): tile["url"]
-                    for tile in selected_tiles
-                }
-
-                for future in concurrent.futures.as_completed(futures):
-                    url_id = futures[future]
-
-                    if self.feedback.isCanceled():
-                        self.logger.info(
-                            "Cancellation requested — stopping downloads..."
-                        )
-                        for f in futures:
-                            if not f.done():
-                                f.cancel()
-                        executor.shutdown(wait=False)
-                        break
-
-                    try:
-                        success, file_path = future.result()
-                        if success and file_path:
-                            downloaded_files.append(file_path)
-                        progress_tracker.mark_file_completed(url_id)
-                    except Exception as e:
-                        self.logger.error(f"Download error: {e}")
-                        progress_tracker.mark_file_completed(url_id)
-
-            if self.feedback.isCanceled():
-                return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
-
-            if not downloaded_files:
-                raise QgsProcessingException("No files were successfully downloaded.")
-
-            self.logger.info(f"Downloaded {len(downloaded_files)}/{total_files} files")
-
-            final_output = downloaded_files[0] if downloaded_files else ""
-            output_files_str = ";".join(downloaded_files)
-
-            # --- Post-processing (merge / load) ---
-            if merge_strategy == 1 and len(downloaded_files) > 1:
-                if data_type != 3:
-                    self.logger.info("Merging rasters...")
-                    merged_file = raster_utils.merge_rasters_gdal(
-                        downloaded_files, output_folder, f"merged_{data_type_label}.tif"
-                    )
-                    if merged_file:
-                        final_output = merged_file
-                        output_files_str = merged_file
-                        if load_layer:
-                            raster_utils.load_raster_layer(merged_file, data_type)
-                    else:
-                        self.logger.warning("Merge failed, loading individual layers")
-                        if load_layer:
-                            for f in downloaded_files:
-                                raster_utils.load_raster_layer(f, data_type)
-                else:
-                    self.logger.info("Merging point clouds...")
-                    merged_file = raster_utils.merge_point_clouds(
-                        downloaded_files, output_folder, f"merged_{data_type_label}.laz"
-                    )
-                    if merged_file:
-                        final_output = merged_file
-                        output_files_str = merged_file
-                        if load_layer:
-                            self.logger.warning(
-                                "Auto-loading is disabled for merged point cloud files. "
-                                "Drag and drop the file into QGIS to visualize."
-                            )
-                    else:
-                        self.logger.warning("Merge failed, loading individual layers")
-                        if load_layer:
-                            for f in downloaded_files:
-                                raster_utils.load_point_cloud_layer(f)
-            elif load_layer:
-                self.logger.info("Loading layers into project...")
-                if data_type == 3:  # Point Cloud
-                    for f in downloaded_files:
-                        raster_utils.load_point_cloud_layer(f)
-                else:  # Raster
-                    for f in downloaded_files:
-                        raster_utils.load_raster_layer(f, data_type)
-
-            self.logger.info("Done!")
-
-            return {
-                "OUTPUT_DIRECTORY": str(downloads_dir),
-                "OUTPUT_FILE": str(final_output),
-                "OUTPUT_FILES": output_files_str,
-            }
-
+            return self._run(parameters, context)
         except QgsProcessingException as e:
             # Processing shows the message itself; keep a trace in the file log
             self.logger.debug(f"Aborted: {e}")
@@ -452,5 +336,65 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                 error_msg += f"\nDetailed log saved to: {self.logger.log_file}"
             # Raising (not returning {}) stops downstream steps in the Model Builder
             raise QgsProcessingException(error_msg) from e
-        finally:
-            downloader.cleanup_temp_files()
+
+    def _run(self, parameters, context):
+        source = self.parameterAsSource(parameters, self.INPUT, context)
+        data_type = self.parameterAsEnum(parameters, self.DATA_TYPE, context)
+        max_downloads = self.parameterAsInt(parameters, self.MAX_DOWNLOADS, context)
+        force_download = self.parameterAsBool(parameters, self.FORCE_DOWNLOAD, context)
+        strategy = self.parameterAsEnum(parameters, self.MERGE_STRATEGY, context)
+        load_layer = self.parameterAsBool(parameters, self.LOAD_LAYER, context)
+        output_folder = Path(
+            self.parameterAsString(parameters, self.OUTPUT_FOLDER, context)
+        )
+        self.verify_ssl = self.parameterAsBool(parameters, self.VERIFY_SSL, context)
+        if not self.verify_ssl:
+            self.logger.warning(
+                "SSL certificate verification is disabled: "
+                "downloads are not protected against tampering."
+            )
+
+        property_key = DATA_TYPE_PROPERTY_MAP.get(data_type)
+        if not property_key:
+            raise QgsProcessingException(f"Invalid data type: {data_type}")
+        self.logger.debug(
+            f"Data type property: {property_key}, strategy: {STRATEGY_OPTIONS[strategy]}, "
+            f"max downloads: {max_downloads}, force download: {force_download}"
+        )
+
+        downloads_dir = output_folder / "downloads"
+        try:
+            downloads_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise QgsProcessingException(
+                f"Cannot create output folder '{downloads_dir}': {e}"
+            ) from e
+        if not has_enough_disk_space(output_folder, MIN_DISK_SPACE_MB, self.logger):
+            raise QgsProcessingException("Insufficient disk space")
+
+        # shortcut: proxy resolved once for the WFS host; tiles are served from the same host
+        self.proxies = get_qgis_proxies(WFS_URL)
+        if self.proxies:
+            self.logger.debug("Using proxy from QGIS network settings")
+
+        geometries, crs = self._read_aoi(source)
+        tiles = self._find_tiles(geometries, property_key, crs, strategy)
+        files = []
+        if tiles:
+            files = self._download_tiles(
+                tiles, downloads_dir, max_downloads, force_download
+            )
+        if strategy == 1 and len(files) > 1 and not self.feedback.isCanceled():
+            files = self._merge(files, output_folder, data_type, context)
+        if not files or self.feedback.isCanceled():
+            return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
+
+        if load_layer:
+            self._load_layers(files, data_type, context)
+
+        self.logger.info("Done!")
+        return {
+            "OUTPUT_DIRECTORY": str(downloads_dir),
+            "OUTPUT_FILE": files[0],
+            "OUTPUT_FILES": ";".join(files),
+        }

@@ -1,41 +1,21 @@
-# lidar_provider.py
 from pathlib import Path
 
-from qgis.core import Qgis, QgsMessageLog, QgsProcessingProvider
+from qgis.core import QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
-from .lidar_algorithm import LidarDownloaderAlgorithm as PointCloudFRAlgorithm
+from .lidar_algorithm import LidarDownloaderAlgorithm
 
 
 class LidarProcessingProvider(QgsProcessingProvider):
     def icon(self):
-        """Returns the provider icon."""
         return QIcon(str(Path(__file__).parent / "icon.png"))
 
     def loadAlgorithms(self):
-        QgsMessageLog.logMessage(
-            "Loading algorithms", "PointCloudFR", Qgis.MessageLevel.Info
-        )
-        try:
-            self.addAlgorithm(PointCloudFRAlgorithm())
-            QgsMessageLog.logMessage(
-                "Algorithm added successfully", "PointCloudFR", Qgis.MessageLevel.Info
-            )
-        except Exception as e:
-            QgsMessageLog.logMessage(
-                f"Error adding algorithm: {str(e)}",
-                "PointCloudFR",
-                Qgis.MessageLevel.Critical,
-            )
+        self.addAlgorithm(LidarDownloaderAlgorithm())
 
     def id(self):
-        """The unique provider id"""
+        # Part of the algorithm id used by models and scripts: never change it
         return "PointCloudfr"
 
     def name(self):
-        """The provider name"""
-        return self.tr("PointCloudFR")
-
-    def longName(self):
-        """The provider full name"""
-        return self.name()
+        return "PointCloudFR"

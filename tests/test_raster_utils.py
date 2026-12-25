@@ -1,6 +1,10 @@
 """Tests for raster_utils module."""
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -164,3 +168,142 @@ class TestSelectBestTiles:
         utils = RasterUtils(mock_logger)
         result = utils.select_best_tiles([], MagicMock(), strategy=0)
         assert result == []
+
+
+class TestLoadLayers:
+    """Layers are created on a worker thread: only Processing may add them."""
+
+    @pytest.mark.parametrize(
+        "method, layer_class",
+        [
+            ("load_raster_layer", "QgsRasterLayer"),
+            ("load_point_cloud_layer", "QgsPointCloudLayer"),
+        ],
+    )
+    def test_layer_is_handed_over_to_processing(self, mock_logger, method, layer_class):
+        from point_cloud_fr.core import raster_utils
+
+        context = MagicMock()
+        project = sys.modules["qgis.core"].QgsProject.instance.return_value
+        project.addMapLayer.reset_mock()
+        with patch.object(raster_utils, layer_class) as layer_type:
+            layer = layer_type.return_value
+            loader = getattr(raster_utils.RasterUtils(mock_logger), method)
+            loader("/data/tile.tif", context)
+
+        project.addMapLayer.assert_not_called()
+        store = context.temporaryLayerStore.return_value
+        store.addMapLayer.assert_called_once_with(layer)
+        context.addLayerToLoadOnCompletion.assert_called_once()
+        assert context.addLayerToLoadOnCompletion.call_args[0][0] is (
+            store.addMapLayer.return_value.id.return_value
+        )
+
+    def test_invalid_layer_is_reported_and_not_loaded(self, mock_logger, mock_feedback):
+        from point_cloud_fr.core import raster_utils
+
+        context = MagicMock()
+        with patch.object(raster_utils, "QgsRasterLayer") as layer_type:
+            layer_type.return_value.isValid.return_value = False
+            utils = raster_utils.RasterUtils(mock_logger)
+            utils.load_raster_layer("/data/tile.tif", context)
+        context.addLayerToLoadOnCompletion.assert_not_called()
+        mock_feedback.reportError.assert_called_once()
+
+
+class TestMerge:
+    """A failed merge must not return the output of a previous run."""
+
+    @pytest.fixture
+    def gdal(self, monkeypatch):
+        osgeo = MagicMock()
+        monkeypatch.setitem(sys.modules, "osgeo", osgeo)
+        return osgeo.gdal
+
+    def test_failed_raster_merge_ignores_previous_output(
+        self, gdal, mock_logger, tmp_path
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        (tmp_path / "merged.tif").write_bytes(b"old")
+        gdal.Warp.return_value = None  # GDAL failure without gdal.UseExceptions()
+        utils = RasterUtils(mock_logger)
+        assert utils.merge_rasters_gdal(["a", "b"], tmp_path, "merged.tif") == ""
+
+    def test_raster_merge_returns_output(self, gdal, mock_logger, tmp_path):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        def warp(path, *args, **kwargs):
+            Path(path).write_bytes(b"new")
+            return MagicMock()
+
+        gdal.Warp.side_effect = warp
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_rasters_gdal(["a", "b"], tmp_path, "merged.tif")
+        assert result == str(tmp_path / "merged.tif")
+
+    @pytest.mark.parametrize("pdal_works", [True, False])
+    def test_point_cloud_merge_ignores_previous_output(
+        self, monkeypatch, mock_logger, tmp_path, pdal_works
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        output = tmp_path / "merged.laz"
+        output.write_bytes(b"old")
+
+        def run(algorithm, params, **kwargs):
+            if pdal_works:  # a PDAL error does not always raise
+                Path(params["OUTPUT"]).write_bytes(b"new")
+
+        processing = MagicMock()
+        processing.run.side_effect = run
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_point_clouds(
+            ["a", "b"], tmp_path, "merged.laz", MagicMock()
+        )
+        assert result == (str(output) if pdal_works else "")
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("killed")])
+    def test_canceled_point_cloud_merge_leaves_no_file(
+        self, monkeypatch, mock_logger, mock_feedback, tmp_path, error
+    ):
+        from point_cloud_fr.core.raster_utils import RasterUtils
+
+        output = tmp_path / "merged.laz"
+
+        def run(algorithm, params, **kwargs):
+            # pdal:merge is killed, and returns normally, when canceled
+            output.write_bytes(b"incomplete")
+            mock_feedback.isCanceled.return_value = True
+            if error:
+                raise error
+
+        processing = MagicMock()
+        processing.run.side_effect = run
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        utils = RasterUtils(mock_logger)
+        result = utils.merge_point_clouds(
+            ["a", "b"], tmp_path, "merged.laz", MagicMock()
+        )
+        assert result == ""
+        assert not output.exists()
+
+    def test_point_clouds_are_opened_without_statistics(
+        self, monkeypatch, mock_logger, tmp_path
+    ):
+        """QGIS crashes if pdal:merge opens COPC files itself on a worker thread."""
+        from point_cloud_fr.core import raster_utils
+
+        processing, context = MagicMock(), MagicMock()
+        monkeypatch.setitem(sys.modules, "processing", processing)
+        with patch.object(raster_utils, "QgsPointCloudLayer") as layer_type:
+            layers = [MagicMock(), MagicMock()]
+            layer_type.side_effect = layers
+            utils = raster_utils.RasterUtils(mock_logger)
+            utils.merge_point_clouds(["a", "b"], tmp_path, "merged.laz", context)
+
+        assert layer_type.LayerOptions.return_value.skipStatisticsCalculation is True
+        call = processing.run.call_args
+        assert call.args[1]["LAYERS"] == layers
+        assert call.kwargs["context"] is context

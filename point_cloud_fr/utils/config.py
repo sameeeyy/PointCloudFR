@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-from qgis.core import QgsNetworkAccessManager, QgsSettings
+from qgis.core import QgsNetworkAccessManager
 from qgis.PyQt.QtNetwork import QNetworkProxy
 
 PLUGIN_NAME = "PointCloudFR"
@@ -30,6 +30,8 @@ DATA_TYPE_PROPERTY_MAP = {
     3: "url_npl",  # LIDAR (Nuage de points)
 }
 
+POINT_CLOUD = 3  # index of LIDAR, the only type that is not a raster
+
 # --- Merge Strategy Definitions ---
 STRATEGY_OPTIONS = [
     "Download All (No Merge)",
@@ -43,14 +45,10 @@ MAX_TILES_RECOMMENDED = 50
 
 
 def get_plugin_version() -> str:
-    """Reads the plugin version dynamically from metadata.txt."""
-    try:
-        metadata_path = PLUGIN_DIR / "metadata.txt"
-        config = configparser.ConfigParser()
-        config.read(metadata_path, encoding="utf-8")
-        return config.get("general", "version", fallback="1.0.0")
-    except Exception:
-        return "1.0.0"
+    """Read the plugin version from metadata.txt."""
+    config = configparser.ConfigParser()
+    config.read(PLUGIN_DIR / "metadata.txt", encoding="utf-8")
+    return config.get("general", "version", fallback="?")
 
 
 SSL_VERIFY_ENV = "POINTCLOUDFR_SSL_VERIFY"
@@ -84,23 +82,3 @@ def get_qgis_proxies(url: str):
         auth = f"{quote(proxy.user(), safe='')}:{quote(proxy.password(), safe='')}@"
     proxy_url = f"{scheme}://{auth}{host}:{proxy.port()}"
     return {"http": proxy_url, "https": proxy_url}
-
-
-class PluginSettings:
-    """Class to manage plugin settings using QgsSettings."""
-
-    def __init__(self):
-        self.settings = QgsSettings()
-        self.settings_prefix = f"plugins/{PLUGIN_NAME}/"
-
-    def get(self, key: str, default=None):
-        """Get a setting value."""
-        return self.settings.value(f"{self.settings_prefix}{key}", default)
-
-    def set(self, key: str, value):
-        """Set a setting value."""
-        self.settings.setValue(f"{self.settings_prefix}{key}", value)
-
-    def remove(self, key: str):
-        """Remove a setting."""
-        self.settings.remove(f"{self.settings_prefix}{key}")
