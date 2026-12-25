@@ -5,6 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+# Integration tests: they need a real QGIS, run them with tests/qgis/run.py
+collect_ignore = ["qgis"]
+
 # ─── Mock QGIS modules before any plugin import ──────────────────────────────
 # This allows tests to run without a QGIS installation.
 

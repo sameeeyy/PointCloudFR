@@ -67,6 +67,12 @@ python setup.py install -fe
 qgis-plugin-ci package latest
 ```
 
+To run the tests (the second command needs Docker and tests the plugin in real QGIS 3.x and 4.x versions):
+```bash
+python -m pytest tests/
+python tests/qgis/run.py
+```
+
 Releases are automated: pushing a `vX.Y.Z` tag runs [qgis-plugin-ci](https://github.com/qgis/qgis-plugin-ci), which builds the ZIP, creates the GitHub Release with the `CHANGELOG.md` notes and publishes the version on plugins.qgis.org.
 
 ## 🎯 Quick Start Guide

@@ -351,3 +351,18 @@ class TestQueryWfsTiles:
                 mock_logger,
                 "EPSG:2154",
             )
+
+    @patch("point_cloud_fr.core.wfs_client.requests.get")
+    def test_query_response_is_not_json(self, mock_get, mock_logger):
+        """An HTML page sent with status 200 is not a connection error."""
+        import requests
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"<html>maintenance</html>"
+        mock_get.return_value = response
+
+        from point_cloud_fr.core.wfs_client import query_wfs_tiles
+
+        with pytest.raises(RuntimeError, match="Error parsing WFS response"):
+            query_wfs_tiles(MagicMock(), "url_mnt", mock_logger, "EPSG:2154")

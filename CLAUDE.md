@@ -15,6 +15,11 @@ python -m pytest tests/ -v
 python -m pytest tests/test_wfs_client.py -v                 # single file
 python -m pytest tests/test_wfs_client.py::test_name -v      # single test
 
+# Integration tests in real QGIS versions (needs Docker, one container per version).
+# MANDATORY after every code change, see "Integration tests" below
+python tests/qgis/run.py             # 3.34, 3.40, 3.44, 4.2 and 4.4
+python tests/qgis/run.py 3.34 4.4    # only these ones
+
 # Lint & security (pre-commit: formatting + Flake8, Bandit, detect-secrets, file checks;
 # the same families of checks as the plugins.qgis.org scan). CI fails if any hook fails.
 python -m pip install pre-commit
@@ -52,6 +57,17 @@ Key conventions:
 - `requests` is the only third-party dependency and is expected from the QGIS Python environment (no pip install at load time).
 - Any module importing `qgis.*` must remain importable under the `MagicMock` stubs in `tests/conftest.py`; add new QGIS/PyQt submodules to its mock list if you import them.
 - Translations: `point_cloud_fr/i18n/PointCloudFR_fr.ts` / `.qm` (the `.qm` is committed; recompile it with Qt `lrelease` after editing the `.ts`); user-facing strings go through `self.tr(...)`, and `tests/test_translations.py` fails if the `.ts` does not match them.
+
+## Integration tests (`tests/qgis/`)
+
+**Mandatory: after every code change, run `python tests/qgis/run.py` on all the versions, and do not call the work done, commit or push until they all pass.** The CI does not run these tests (to keep it light), so nothing else catches a break in a real QGIS. If Docker is not available, say clearly that they were not run. Changes to documentation only do not need them.
+
+`tests/qgis/run.py` runs `test_integration.py` in the official `qgis/qgis` images, without network: `conftest.py` serves a local WFS and two adjacent tiles (rasters made on the fly, 500-point COPC files in `data/`). Each run of the algorithm is tested on the main thread and in a `QgsProcessingAlgRunnerTask`, like the QGIS dialog does. A QGIS crash fails its version only.
+
+- `tests/conftest.py` leaves this folder out of `pytest tests/`, and `run.py` keeps the mocks out of it (`--confcutdir`).
+- The official images are built without PDAL. QGIS 4 has the `pdal:*` algorithms but not `pdal_wrench`, which `tests/qgis/Dockerfile` builds (the first run takes a few minutes). QGIS 3 has neither, so there only the fallback (separate tiles) is tested, not the point cloud merge.
+- They run on Linux only.
+- To support a new QGIS version, add its image tag to `VERSIONS` in `run.py`.
 
 ## Versioning & release
 
