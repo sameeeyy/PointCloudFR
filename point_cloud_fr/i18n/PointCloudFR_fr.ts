@@ -149,8 +149,13 @@ Dépôt : https://github.com/sameeeyy/PointCloudFR
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>Resolution of MNT, MNS and MNH (no effect on LIDAR)</source>
-        <translation>Résolution des MNT, MNS et MNH (sans effet sur LIDAR)</translation>
+        <source>Resolution</source>
+        <translation>Résolution</translation>
+    </message>
+    <message>
+        <location filename="../resolution_widget.py" line="0"/>
+        <source>Full point cloud (single version)</source>
+        <translation>Nuage de points complet (version unique)</translation>
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>

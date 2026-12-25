@@ -17,6 +17,7 @@ def _create_qgis_mocks():
     modules_to_mock = [
         "qgis",
         "qgis.core",
+        "qgis.gui",
         "qgis.PyQt",
         "qgis.PyQt.QtCore",
         "qgis.PyQt.QtWidgets",

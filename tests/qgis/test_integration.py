@@ -5,6 +5,7 @@ The point clouds in data/ hold 500 random points each. To make them again, run
 in conftest.TILES), filters.assign ("Classification = 2") and writers.copc.
 """
 
+import gc
 import struct
 
 import pytest
@@ -16,12 +17,18 @@ from qgis.core import (
     QgsPointCloudClassifiedRenderer,
     QgsPointCloudLayer,
     QgsPointXY,
+    QgsProcessingContext,
+    QgsProcessingModelAlgorithm,
+    QgsProcessingModelChildAlgorithm,
+    QgsProcessingModelChildParameterSource,
     QgsProcessingParameterDefinition,
+    QgsProject,
     QgsRasterLayer,
     QgsSettings,
 )
+from qgis.gui import QgsGui
 from qgis.PyQt.QtCore import QCoreApplication
-from qgis.PyQt.QtWidgets import QMessageBox
+from qgis.PyQt.QtWidgets import QComboBox, QMessageBox
 
 import point_cloud_fr
 
@@ -104,6 +111,108 @@ def test_french_translation():
     finally:
         QCoreApplication.removeTranslator(plugin.translator)
         settings.remove("locale/userLocale")
+
+
+# ─── Dialog ───────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def algorithm(plugin):
+    return QgsApplication.processingRegistry().createAlgorithmById(
+        "PointCloudfr:download"
+    )
+
+
+@pytest.fixture
+def dialog(algorithm):
+    try:
+        from processing.gui.AlgorithmDialog import AlgorithmDialog as Dialog
+    except ImportError:  # QGIS 4.2
+        from processing.gui.algorithm_widget import AlgorithmWidget as Dialog
+
+    # Without a layer, the dialog has no valid parameters to return
+    QgsProject.instance().addMapLayer(make_aoi(WEST_ONLY))
+    dialog = Dialog(algorithm)
+    gc.collect()  # the widgets must not depend on Python references
+    yield dialog
+    dialog.close()
+    QgsProject.instance().clear()
+
+
+def data_type_list(dialog) -> QComboBox:
+    (combobox,) = (
+        box
+        for box in dialog.findChildren(QComboBox)
+        if box.count() == 4 and box.itemText(0).startswith("MNT")
+    )
+    return combobox
+
+
+def items(combobox) -> list[str]:
+    return [combobox.itemText(i) for i in range(combobox.count())]
+
+
+def test_resolution_list_follows_the_data_type(dialog):
+    data_type = data_type_list(dialog)
+    resolution = dialog.findChild(QComboBox, "resolution")
+    rasters = ["0.50 m (native)", "1 m", "2 m"]
+
+    def value():  # QGIS may leave the default value out
+        return dialog.createProcessingParameters().get("RESOLUTION", 0)
+
+    assert items(resolution) == rasters and resolution.isEnabled()
+    resolution.setCurrentIndex(TWO_METERS)
+    assert value() == TWO_METERS
+
+    data_type.setCurrentIndex(LIDAR)
+    assert items(resolution) == ["Full point cloud (single version)"]
+    assert not resolution.isEnabled()
+    assert value() == 0
+
+    data_type.setCurrentIndex(MNT)
+    assert items(resolution) == rasters and resolution.isEnabled()
+    assert value() == TWO_METERS  # the previous choice is back
+
+
+def test_dialog_restores_a_previous_run(dialog):
+    resolution = dialog.findChild(QComboBox, "resolution")
+    dialog.setParameters({"RESOLUTION": ONE_METER, "DATA_TYPE": MNT})
+    assert resolution.currentText() == "1 m"
+    dialog.setParameters({"RESOLUTION": ONE_METER, "DATA_TYPE": LIDAR})
+    assert not resolution.isEnabled()
+
+
+def test_batch_dialog_opens(algorithm):
+    from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
+
+    dialog = BatchAlgorithmDialog(algorithm)
+    assert dialog.findChild(QComboBox, "resolution") is not None
+    dialog.close()
+
+
+def test_resolution_in_the_model_designer(algorithm):
+    model = QgsProcessingModelAlgorithm()
+    child = QgsProcessingModelChildAlgorithm("PointCloudfr:download")
+    child_id = model.addChildAlgorithm(child)
+    context = QgsProcessingContext()
+    widget = QgsGui.processingGuiRegistry().createModelerParameterWidget(
+        model, child_id, algorithm.parameterDefinition("RESOLUTION"), context
+    )
+    source = QgsProcessingModelChildParameterSource.fromStaticValue(ONE_METER)
+    widget.setWidgetValue(source)
+    assert widget.value().staticValue() == ONE_METER
+
+
+def test_model_designer_dialog_opens(algorithm):
+    module = pytest.importorskip(
+        "processing.modeler.ModelerParametersDialog", reason="made in C++"
+    )
+    dialog = module.ModelerParametersDialog(algorithm, QgsProcessingModelAlgorithm())
+    gc.collect()
+    child = dialog.createAlgorithm()
+    (source,) = child.parameterSources()["RESOLUTION"]
+    assert source.staticValue() == 0
+    dialog.close()
 
 
 # ─── Rasters ──────────────────────────────────────────────────────────────────

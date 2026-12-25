@@ -34,6 +34,7 @@ def test_no_missing_or_obsolete_translation():
     }
     assert translated == {
         "Processing": _tr_literals("lidar_algorithm.py")
+        | _tr_literals("resolution_widget.py")
         | set(DATA_TYPE_OPTIONS)
         | set(RESOLUTION_OPTIONS)
         | set(STRATEGY_OPTIONS),

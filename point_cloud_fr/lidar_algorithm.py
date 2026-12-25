@@ -39,6 +39,7 @@ from .utils.config import (
     STRATEGY_OPTIONS,
     WFS_URL,
     get_qgis_proxies,
+    resolution_widget_metadata,
     ssl_verify,
 )
 from .utils.logger import LidarLogger
@@ -128,14 +129,15 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                 defaultValue=0,
             )
         )
-        self.addParameter(
-            QgsProcessingParameterEnum(
-                self.RESOLUTION,
-                self.tr("Resolution of MNT, MNS and MNH (no effect on LIDAR)"),
-                options=[self.tr(option) for option in RESOLUTION_OPTIONS],
-                defaultValue=0,
-            )
+        resolution = QgsProcessingParameterEnum(
+            self.RESOLUTION,
+            self.tr("Resolution"),
+            options=[self.tr(option) for option in RESOLUTION_OPTIONS],
+            defaultValue=0,
         )
+        # A list that follows the data type
+        resolution.setMetadata(resolution_widget_metadata())
+        self.addParameter(resolution)
         self.addParameter(
             QgsProcessingParameterFolderDestination(
                 self.OUTPUT_FOLDER, self.tr("Output folder")
