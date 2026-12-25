@@ -73,7 +73,11 @@ class IgnServer(ThreadingHTTPServer):
 
     def __init__(self, folder: Path):
         super().__init__(("127.0.0.1", 0), _Handler)
-        self.folder = folder
+        # name -> content of the tiles, the only files served
+        self.files = {
+            path.name: path.read_bytes()
+            for path in (*folder.iterdir(), *DATA.iterdir())
+        }
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.wfs_requests = []
         self.errors = {}
@@ -124,9 +128,9 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.dumps({"type": "FeatureCollection", "features": features})
             body = body.encode()
         elif url.path == "/raster":
-            body = (self.server.folder / params["FILENAME"]).read_bytes()
+            body = self.server.files[params["FILENAME"]]
         else:
-            body = (DATA / url.path.strip("/")).read_bytes()
+            body = self.server.files[url.path.strip("/")]
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
