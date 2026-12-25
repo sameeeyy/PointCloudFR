@@ -2,18 +2,18 @@
 
 ## [2.3.3] - 2026-11-26
 
-**🛠️ Improvements**
+**Improvements**
 
 * **Readable changelog in QGIS**: The changelog shown in the plugin manager and on plugins.qgis.org is now plain text (no more `**`, Markdown links or backticks). GitHub release notes keep the Markdown.
 
 ## [2.3.2] - 2026-11-14
 
-**🚀 Highlights & Improvements**
+**Highlights & Improvements**
 
 * **QGIS proxy**: The plugin now uses the proxy configured in `Settings → Options → Network` (HTTP and SOCKS5, including credentials and exclusion lists) for WFS requests and downloads ([#56](https://github.com/sameeeyy/PointCloudFR/issues/56)).
 * **Translations**: Parameter labels are now in English in the code and translated into French.
 
-**🛠️ Security & Stability Improvements**
+**Security & Stability Improvements**
 
 * **SSL verification enabled by default**: New "Verify SSL certificates" checkbox, to uncheck behind a corporate proxy that inspects SSL. The `POINTCLOUDFR_SSL_VERIFY=0` environment variable unchecks it by default.
 * **Explicit errors**: An error (WFS, network, folder, no file downloaded) now stops the algorithm instead of returning an empty result; the Model Builder no longer runs the following steps.
@@ -25,7 +25,7 @@
 
 ## [2.3.1] - 2026-09-10
 
-**🚀 Highlights & Improvements**
+**Highlights & Improvements**
 
 * **IGN Géoplateforme WFS migration**: Switched to the unified `IGNF_LIDAR-HD_METADONNEE:metadata` layer with extraction by attribute (`url_mnt`, `url_mns`, `url_mnh`, `url_npl`).
 * **File name extraction**: Standardized parsing of WMS-R / COPC LAZ URLs with `urllib.parse`, case-insensitive.
@@ -34,14 +34,14 @@
 
 ## [2.3.0] - 2026-08-07
 
-**🚀 Highlights & New Features**
+**Highlights & New Features**
 
 * **WFS Pagination**: Introduced WFS pagination for large areas.
 * **Multi-Feature Support**: Full support for processing multiple polygons within a single layer.
 * **Automated Testing & CI**: Implemented a comprehensive test suite (47 tests) using `pytest` with QGIS mocking, and integrated it into GitHub Actions CI.
 
 
-**🛠️ Security & Stability Improvements**
+**Security & Stability Improvements**
 
 * **Thread Safety**: Fixed critical QGIS UI crashes by removing `QCoreApplication.processEvents()` from the background download thread.
 * **Model Builder Resilience**: Improved output folder creation logic to prevent OS Errors when running iteratively in the QGIS Graphical Modeler.
@@ -49,7 +49,7 @@
 
 ## [2.2.4] - 2026-08-02
 
-**🚀 Highlights & New Features**
+**Highlights & New Features**
 
 * **French DOM-TOM Multi-CRS & Automatic Territory Detection**: Automatically detect the French territory (Metropole, Guadeloupe, Martinique, Guyane, Réunion, Mayotte) from the AOI's geometry centroid and query the WFS service using its native CRS (e.g., EPSG:5490, EPSG:2972, EPSG:2975, EPSG:4471).
 * **Real-time Download Progress Tracking**: Implemented smooth progress tracking during tile downloads.
@@ -57,7 +57,7 @@
 * **Cross-Platform Installation Scripts**: Added standalone `install.py` and `install.sh` scripts for simplified setup across Windows, macOS, and Linux.
 
 
-**🛠️ Security & Stability Improvements**
+**Security & Stability Improvements**
 
 * **Security Hardening (Bandit Compliance)**:
   * Eliminated bare `try/except/pass` error swallowing in `downloader.py` in favor of specific exception handling.
@@ -66,7 +66,7 @@
   * Updated all QGIS enum references to fully qualified paths (`Qgis.MessageLevel.*`, `QgsProcessing.SourceType.*`, `QgsProcessingParameterNumber.Type.*`) for seamless compatibility with QGIS 3.40+ and Qt6/PyQt6 environments.
 * **Dependency Installer Fixes**: Resolved Python environment resolution issues when installing required runtime packages from QGIS.
 
-**📥 Installation**
+**Installation**
 
 1. Download the `PointCloudFR-2.2.4.zip` asset attached to this release.
 2. In QGIS, go to **Plugins** > **Manage and Install Plugins...** > **Install from ZIP**.
