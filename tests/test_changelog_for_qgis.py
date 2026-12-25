@@ -16,9 +16,7 @@ def test_strips_markdown_from_bullets():
 
 
 def test_section_title_becomes_plain_label():
-    assert (
-        to_plain("**🚀 Highlights & Improvements**") == "🚀 Highlights & Improvements:"
-    )
+    assert to_plain("**Highlights & Improvements**") == "Highlights & Improvements:"
 
 
 def test_nested_bullets_keep_indentation():

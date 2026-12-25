@@ -11,36 +11,46 @@
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
         <source>
-PointCloudFR - Downloads French IGN LiDAR HD elevation data that intersects with your Area of Interest (AOI).
+Downloads the French IGN LiDAR HD tiles (1 km x 1 km) that intersect your Area of Interest (AOI).
 
-Data Types:
+&lt;b&gt;Data types&lt;/b&gt;
 - MNT: Digital Terrain Model (bare earth elevation)
 - MNS: Digital Surface Model (surface with vegetation/buildings)
 - MNH: Digital Height Model (object heights above terrain)
-- LIDAR: Raw classified point cloud data
+- LIDAR: classified point cloud (COPC LAZ)
 
-Processing Options:
-- Download All: Get raw tiles without merging
-- Merge All: Combine all intersecting tiles
-- Most Coverage: Use tile with maximum overlap
+&lt;b&gt;Resolution&lt;/b&gt;
+- MNT, MNS and MNH: 0.50 m per pixel (native). At 1 m and 2 m, each pixel averages the native ones.
+- LIDAR: always the full point cloud, at least 10 pulses/m² (5 above 3200 m of altitude).
+- Guadeloupe: only available at 0.50 m.
+
+&lt;b&gt;Multiple tiles&lt;/b&gt;
+- Download All: keep the tiles as they are
+- Merge All: combine them into a single file
+- Most Coverage: only the tile that covers most of the AOI
 
 Copyright © 2025-2026 Samy KHELIL
 License: GNU General Public License v2.0 or later
 Repository: https://github.com/sameeeyy/PointCloudFR
 </source>
         <translation>
-PointCloudFR - Télécharge les données d'altitude LiDAR HD de l'IGN qui intersectent votre zone d'intérêt (AOI).
+Télécharge les tuiles LiDAR HD de l'IGN (1 km x 1 km) qui intersectent votre zone d'intérêt (AOI).
 
-Types de données :
+&lt;b&gt;Types de données&lt;/b&gt;
 - MNT : Modèle Numérique de Terrain (altitude du sol nu)
 - MNS : Modèle Numérique de Surface (surface avec végétation et bâtiments)
 - MNH : Modèle Numérique de Hauteur (hauteur des objets au-dessus du sol)
-- LIDAR : nuage de points brut classé
+- LIDAR : nuage de points classé (COPC LAZ)
 
-Options de traitement :
-- Télécharger tout : obtenir les tuiles brutes, sans fusion
-- Fusionner : combiner toutes les tuiles qui intersectent la zone
-- Plus grande surface : utiliser la tuile qui couvre le mieux la zone
+&lt;b&gt;Résolution&lt;/b&gt;
+- MNT, MNS et MNH : 0,50 m par pixel (natif). À 1 m et 2 m, chaque pixel est la moyenne des pixels natifs.
+- LIDAR : toujours le nuage de points complet, au moins 10 impulsions/m² (5 au-dessus de 3200 m d'altitude).
+- Guadeloupe : disponible uniquement à 0,50 m.
+
+&lt;b&gt;Tuiles multiples&lt;/b&gt;
+- Télécharger tout : garder les tuiles telles quelles
+- Fusionner : les combiner en un seul fichier
+- Plus grande surface : uniquement la tuile qui couvre le mieux la zone
 
 Copyright © 2025-2026 Samy KHELIL
 Licence : GNU General Public License v2.0 ou ultérieure
@@ -119,8 +129,8 @@ Dépôt : https://github.com/sameeeyy/PointCloudFR
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
-        <source>LIDAR (Point Cloud)</source>
-        <translation>LIDAR (nuage de points)</translation>
+        <source>LIDAR (Point Cloud, at least 10 pulses/m²)</source>
+        <translation>LIDAR (nuage de points, au moins 10 impulsions/m²)</translation>
     </message>
     <message>
         <location filename="../lidar_algorithm.py" line="0"/>
@@ -136,6 +146,31 @@ Dépôt : https://github.com/sameeeyy/PointCloudFR
         <location filename="../lidar_algorithm.py" line="0"/>
         <source>Use Most Coverage</source>
         <translation>Utiliser la tuile qui couvre la plus grande surface de la zone (AOI)</translation>
+    </message>
+    <message>
+        <location filename="../lidar_algorithm.py" line="0"/>
+        <source>Resolution</source>
+        <translation>Résolution</translation>
+    </message>
+    <message>
+        <location filename="../resolution_widget.py" line="0"/>
+        <source>Full point cloud (single version)</source>
+        <translation>Nuage de points complet (version unique)</translation>
+    </message>
+    <message>
+        <location filename="../lidar_algorithm.py" line="0"/>
+        <source>0.50 m (native)</source>
+        <translation>0,50 m (natif)</translation>
+    </message>
+    <message>
+        <location filename="../lidar_algorithm.py" line="0"/>
+        <source>1 m</source>
+        <translation>1 m</translation>
+    </message>
+    <message>
+        <location filename="../lidar_algorithm.py" line="0"/>
+        <source>2 m</source>
+        <translation>2 m</translation>
     </message>
 </context>
 <context>

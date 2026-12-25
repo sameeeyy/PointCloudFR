@@ -5,6 +5,7 @@ The point clouds in data/ hold 500 random points each. To make them again, run
 in conftest.TILES), filters.assign ("Classification = 2") and writers.copc.
 """
 
+import gc
 import struct
 
 import pytest
@@ -16,15 +17,23 @@ from qgis.core import (
     QgsPointCloudClassifiedRenderer,
     QgsPointCloudLayer,
     QgsPointXY,
+    QgsProcessingContext,
+    QgsProcessingModelAlgorithm,
+    QgsProcessingModelChildAlgorithm,
+    QgsProcessingModelChildParameterSource,
+    QgsProcessingParameterDefinition,
+    QgsProject,
     QgsRasterLayer,
     QgsSettings,
 )
+from qgis.gui import QgsGui
 from qgis.PyQt.QtCore import QCoreApplication
-from qgis.PyQt.QtWidgets import QMessageBox
+from qgis.PyQt.QtWidgets import QComboBox, QMessageBox
 
 import point_cloud_fr
 
 MNT, LIDAR = 0, 3
+ONE_METER, TWO_METERS = 1, 2
 DOWNLOAD_ALL, MERGE_ALL, MOST_COVERAGE = 0, 1, 2
 
 # 200 m on the west tile, 600 m on the east one
@@ -65,12 +74,17 @@ def test_plugin_registers_and_unregisters_its_algorithm():
         "INPUT",
         "OUTPUT_FOLDER",
         "DATA_TYPE",
+        "RESOLUTION",
         "MAX_DOWNLOADS",
         "FORCE_DOWNLOAD",
         "MERGE_STRATEGY",
         "LOAD_LAYER",
         "VERIFY_SSL",
     }
+    advanced = QgsProcessingParameterDefinition.Flag.FlagAdvanced
+    assert {
+        p.name() for p in algorithm.parameterDefinitions() if p.flags() & advanced
+    } == {"MAX_DOWNLOADS", "FORCE_DOWNLOAD", "VERIFY_SSL"}
 
     plugin.unload()
     assert registry.algorithmById("PointCloudfr:download") is None
@@ -97,6 +111,108 @@ def test_french_translation():
     finally:
         QCoreApplication.removeTranslator(plugin.translator)
         settings.remove("locale/userLocale")
+
+
+# ─── Dialog ───────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def algorithm(plugin):
+    return QgsApplication.processingRegistry().createAlgorithmById(
+        "PointCloudfr:download"
+    )
+
+
+@pytest.fixture
+def dialog(algorithm):
+    try:
+        from processing.gui.AlgorithmDialog import AlgorithmDialog as Dialog
+    except ImportError:  # QGIS 4.2
+        from processing.gui.algorithm_widget import AlgorithmWidget as Dialog
+
+    # Without a layer, the dialog has no valid parameters to return
+    QgsProject.instance().addMapLayer(make_aoi(WEST_ONLY))
+    dialog = Dialog(algorithm)
+    gc.collect()  # the widgets must not depend on Python references
+    yield dialog
+    dialog.close()
+    QgsProject.instance().clear()
+
+
+def data_type_list(dialog) -> QComboBox:
+    (combobox,) = (
+        box
+        for box in dialog.findChildren(QComboBox)
+        if box.count() == 4 and box.itemText(0).startswith("MNT")
+    )
+    return combobox
+
+
+def items(combobox) -> list[str]:
+    return [combobox.itemText(i) for i in range(combobox.count())]
+
+
+def test_resolution_list_follows_the_data_type(dialog):
+    data_type = data_type_list(dialog)
+    resolution = dialog.findChild(QComboBox, "resolution")
+    rasters = ["0.50 m (native)", "1 m", "2 m"]
+
+    def value():  # QGIS may leave the default value out
+        return dialog.createProcessingParameters().get("RESOLUTION", 0)
+
+    assert items(resolution) == rasters and resolution.isEnabled()
+    resolution.setCurrentIndex(TWO_METERS)
+    assert value() == TWO_METERS
+
+    data_type.setCurrentIndex(LIDAR)
+    assert items(resolution) == ["Full point cloud (single version)"]
+    assert not resolution.isEnabled()
+    assert value() == 0
+
+    data_type.setCurrentIndex(MNT)
+    assert items(resolution) == rasters and resolution.isEnabled()
+    assert value() == TWO_METERS  # the previous choice is back
+
+
+def test_dialog_restores_a_previous_run(dialog):
+    resolution = dialog.findChild(QComboBox, "resolution")
+    dialog.setParameters({"RESOLUTION": ONE_METER, "DATA_TYPE": MNT})
+    assert resolution.currentText() == "1 m"
+    dialog.setParameters({"RESOLUTION": ONE_METER, "DATA_TYPE": LIDAR})
+    assert not resolution.isEnabled()
+
+
+def test_batch_dialog_opens(algorithm):
+    from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
+
+    dialog = BatchAlgorithmDialog(algorithm)
+    assert dialog.findChild(QComboBox, "resolution") is not None
+    dialog.close()
+
+
+def test_resolution_in_the_model_designer(algorithm):
+    model = QgsProcessingModelAlgorithm()
+    child = QgsProcessingModelChildAlgorithm("PointCloudfr:download")
+    child_id = model.addChildAlgorithm(child)
+    context = QgsProcessingContext()
+    widget = QgsGui.processingGuiRegistry().createModelerParameterWidget(
+        model, child_id, algorithm.parameterDefinition("RESOLUTION"), context
+    )
+    source = QgsProcessingModelChildParameterSource.fromStaticValue(ONE_METER)
+    widget.setWidgetValue(source)
+    assert widget.value().staticValue() == ONE_METER
+
+
+def test_model_designer_dialog_opens(algorithm):
+    module = pytest.importorskip(
+        "processing.modeler.ModelerParametersDialog", reason="made in C++"
+    )
+    dialog = module.ModelerParametersDialog(algorithm, QgsProcessingModelAlgorithm())
+    gc.collect()
+    child = dialog.createAlgorithm()
+    (source,) = child.parameterSources()["RESOLUTION"]
+    assert source.staticValue() == 0
+    dialog.close()
 
 
 # ─── Rasters ──────────────────────────────────────────────────────────────────
@@ -141,6 +257,43 @@ def test_layers_are_not_loaded_when_unticked(run_algorithm):
     assert run.layers == []
 
 
+def test_merge_rasters_at_a_coarser_resolution(run_algorithm):
+    run = run_algorithm(
+        make_aoi(BOTH_TILES),
+        DATA_TYPE=MNT,
+        RESOLUTION=TWO_METERS,
+        MERGE_STRATEGY=MERGE_ALL,
+    )
+    assert run.ok, run.log
+    assert names(run.files) == ["merged_MNT_2M00.tif"]
+    dataset = gdal.Open(str(run.files[0]))
+    assert (dataset.RasterXSize, dataset.RasterYSize) == (50, 25)
+
+
+def test_each_resolution_has_its_own_file(run_algorithm):
+    for resolution, name, size in [
+        (0, "tile_west.tif", 100),
+        (ONE_METER, "tile_west_1M00.tif", 50),
+    ]:
+        run = run_algorithm(make_aoi(WEST_ONLY), DATA_TYPE=MNT, RESOLUTION=resolution)
+        assert run.ok, run.log
+        assert names(run.files) == [name]
+        assert gdal.Open(str(run.files[0])).RasterXSize == size
+
+
+def test_native_resolution_when_there_is_no_other(run_algorithm, ign_server):
+    ign_server.resizable = False
+    run = run_algorithm(
+        make_aoi(BOTH_TILES),
+        DATA_TYPE=MNT,
+        RESOLUTION=ONE_METER,
+        MERGE_STRATEGY=MERGE_ALL,
+    )
+    assert run.ok, run.log
+    assert "downloading at 0.5 m instead of 1 m" in run.log
+    assert names(run.files) == ["merged_MNT.tif"]
+
+
 # ─── Point clouds ─────────────────────────────────────────────────────────────
 
 
@@ -154,6 +307,13 @@ def test_download_point_clouds(run_algorithm):
         assert layer.pointCount() == 500
         assert layer.crs().authid() == "EPSG:2154"
         assert isinstance(layer.renderer(), QgsPointCloudClassifiedRenderer)
+
+
+def test_resolution_has_no_effect_on_point_clouds(run_algorithm):
+    run = run_algorithm(make_aoi(WEST_ONLY), DATA_TYPE=LIDAR, RESOLUTION=TWO_METERS)
+    assert run.ok, run.log
+    assert "The resolution has no effect on LIDAR" in run.log
+    assert names(run.files) == ["tile_west.copc.laz"]
 
 
 @pytest.mark.skipif(QGIS_3, reason="no pdal:merge in the QGIS 3 Docker images")

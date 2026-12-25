@@ -1,5 +1,6 @@
 import configparser
 import os
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,7 +19,7 @@ DATA_TYPE_OPTIONS = [
     "MNT (Digital Terrain Model)",
     "MNS (Digital Surface Model)",
     "MNH (Digital Height Model)",
-    "LIDAR (Point Cloud)",
+    "LIDAR (Point Cloud, at least 10 pulses/m²)",
 ]
 
 WFS_LAYER_NAME = "IGNF_LIDAR-HD_METADONNEE:metadata"
@@ -31,6 +32,43 @@ DATA_TYPE_PROPERTY_MAP = {
 }
 
 POINT_CLOUD = 3  # index of LIDAR, the only type that is not a raster
+
+# --- Raster Resolution Definitions ---
+# IGN publishes the rasters at 0.50 m. Its server averages them exactly at 1 m and
+# 2 m, but subsamples them beyond (errors of several meters on the MNH at 5 m).
+NATIVE_RESOLUTION = 0.5  # meters
+RESOLUTION_OPTIONS = [
+    "0.50 m (native)",
+    "1 m",
+    "2 m",
+]
+RESOLUTIONS = [NATIVE_RESOLUTION, 1.0, 2.0]  # meters, same order
+
+# Widget of the resolution in the QGIS dialogs, see resolution_widget.py
+RESOLUTION_WIDGET_TYPE = "pointcloudfr_resolution"
+
+
+def has_python_widgets() -> bool:
+    """Whether Processing makes its widgets in Python (up to QGIS 4.2), not in C++."""
+    try:
+        return find_spec("processing.gui.wrappers") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def resolution_widget_metadata() -> dict:
+    """Metadata that make the QGIS dialogs use the widget of the resolution."""
+    if has_python_widgets():
+        package = __name__.rsplit(".", 2)[0]
+        widget = {"class": f"{package}.resolution_widget.PythonResolutionWidget"}
+    else:
+        widget = {"widget_type": RESOLUTION_WIDGET_TYPE}
+    return {"widget_wrapper": widget}
+
+
+# CRS where the averaged grids start one native pixel to the right of and below the
+# tiles (La Réunion): asked on the tile itself, they would be misplaced by 0.50 m
+SHIFTED_GRID_CRS = "EPSG:2975"
 
 # --- Merge Strategy Definitions ---
 STRATEGY_OPTIONS = [

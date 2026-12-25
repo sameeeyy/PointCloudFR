@@ -28,7 +28,9 @@ pre-commit run --all-files
 
 # Build the QGIS plugin ZIP like CI (qgis-plugin-ci uses `git archive`: only committed files are packaged)
 python -m pip install qgis-plugin-ci
-qgis-plugin-ci package latest        # or an explicit version, e.g. 2.3.2
+python scripts/changelog_for_qgis.py  # otherwise QGIS shows the raw Markdown of the changelog
+qgis-plugin-ci package latest --allow-uncommitted-changes   # or an explicit version, e.g. 2.3.2
+git checkout CHANGELOG.md             # never commit the converted file
 qgis-plugin-ci changelog 2.3.2       # release notes extracted from CHANGELOG.md
 
 # Install into the local QGIS profile (-e symlink, -f overwrite, -p <profile>)
@@ -49,6 +51,8 @@ Flow: `__init__.py:classFactory` → `LidarPlugin.initGui` registers `lidar_prov
 
 Key conventions:
 - Enum indices are positional and shared across modules: data type `3` == LIDAR is `POINT_CLOUD` in `utils/config.py`, and the strategy indices are hard-coded in `lidar_algorithm.py` and `raster_utils.py`; keep `DATA_TYPE_OPTIONS`, `DATA_TYPE_PROPERTY_MAP` and `STRATEGY_OPTIONS` in `utils/config.py` in sync with any such checks.
+- Raster resolution: `RESOLUTION_OPTIONS`/`RESOLUTIONS` in `utils/config.py` share their order. `wfs_client.set_tile_resolution` changes `WIDTH`/`HEIGHT` in the WMS URLs; Guadeloupe has static files, so the whole run stays at 0.50 m. Do not add 5 m or 10 m that way: the IGN server averages exactly at 1 m and 2 m only (checked in December 2026). In La Réunion its averaged grid is offset by one native pixel, hence `SHIFTED_GRID_CRS`.
+- The resolution list follows the data type thanks to `resolution_widget.py`, a widget factory selected by the parameter metadata (`widget_type`). Do not use `processing.gui.wrappers` for that: QGIS 4.4 removed it.
 - **Thread safety**: download worker threads must not touch QGIS UI/project APIs or call `QCoreApplication.processEvents()` (this caused crashes fixed in 2.3.0). The algorithm itself usually runs on a background thread too, so it never adds layers to `QgsProject`: `RasterUtils` hands them to Processing (`context.temporaryLayerStore()` + `context.addLayerToLoadOnCompletion()`), which loads them on the main thread. Open point clouds with `RasterUtils._open_point_cloud` (no statistics), also as `pdal:merge` inputs: QGIS 4.4 crashes when it opens COPC paths itself on a background thread.
 - Logging goes through `utils/logger.LidarLogger`: `info/warning/error` reach the Processing feedback panel; `debug` goes only to the QGIS message log and the rotated file log in `~/.qgis/lidar_logs/`. Tests use `LidarLogger(feedback, log_to_file=False)`.
 - Proxy: `utils/config.get_qgis_proxies` converts the QGIS network settings into a `requests` proxies dict; it is resolved once on the algorithm thread and passed to the WFS client and `Downloader`.
@@ -73,7 +77,7 @@ Key conventions:
 
 Releases use [qgis-plugin-ci](https://github.com/qgis/qgis-plugin-ci), configured in `.qgis-plugin-ci`.
 
-- `CHANGELOG.md` is the single source of release notes: each version is `## [X.Y.Z] - YYYY-MM-DD`. qgis-plugin-ci ends an entry at the next `##`, so **never use `##`/`###` headings inside an entry** (use `**bold**` lines), and do not add an "Unreleased" section.
+- `CHANGELOG.md` is the single source of release notes: each version is `## [X.Y.Z] - YYYY-MM-DD`. qgis-plugin-ci ends an entry at the next `##`, so **never use `##`/`###` headings inside an entry** (use `**bold**` lines), and do not add an "Unreleased" section. No emojis.
 - At packaging time qgis-plugin-ci rewrites `version=` in `metadata.txt` from the tag and fills `changelog=` with the last 3 CHANGELOG entries; keep `changelog=` empty in the source. QGIS shows that field as plain text, so CI first runs `scripts/changelog_for_qgis.py` on its checkout of `CHANGELOG.md` (strips bold, links, code spans; keeps the `## [X.Y.Z]` headings) and packages with `--allow-uncommitted-changes`; the GitHub release notes are extracted before that conversion and keep the Markdown. Write `CHANGELOG.md` in Markdown as usual. `version=` in the source is still read at runtime by `utils/config.get_plugin_version`, so bump it with each release.
 - A release = add the CHANGELOG section, bump `version=` in `metadata.txt`, commit, then push tag `vX.Y.Z`. A suffix such as `v2.4.0-rc1` publishes an experimental version.
 - CI (`.github/workflows/build-plugin.yml`, runs on pushes to `main`, PRs and `v*` tags): `lint` (pre-commit) and `test` (pytest, on Linux and Windows) run in parallel, then `package` (`qgis-plugin-ci package latest` + a check that the ZIP has no hidden or compiled files). On a `v*` tag, `release` creates the GitHub Release (notes from `qgis-plugin-ci changelog`) and runs `qgis-plugin-ci release`, which attaches the ZIP and uploads it to plugins.qgis.org when the `QGIS_PLUGIN_TOKEN` secret is set (otherwise it warns and skips the upload). Dependabot keeps the actions up to date.

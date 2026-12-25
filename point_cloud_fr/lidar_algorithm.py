@@ -11,6 +11,7 @@ from qgis.core import (
     QgsProcessingOutputFolder,
     QgsProcessingOutputString,
     QgsProcessingParameterBoolean,
+    QgsProcessingParameterDefinition,
     QgsProcessingParameterEnum,
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterFolderDestination,
@@ -25,16 +26,20 @@ from .core.downloader import (
     has_enough_disk_space,
 )
 from .core.raster_utils import RasterUtils
-from .core.wfs_client import query_wfs_tiles
+from .core.wfs_client import query_wfs_tiles, resolution_code, set_tile_resolution
 from .utils.config import (
     DATA_TYPE_OPTIONS,
     DATA_TYPE_PROPERTY_MAP,
     MAX_TILES_RECOMMENDED,
     MIN_DISK_SPACE_MB,
+    NATIVE_RESOLUTION,
     POINT_CLOUD,
+    RESOLUTION_OPTIONS,
+    RESOLUTIONS,
     STRATEGY_OPTIONS,
     WFS_URL,
     get_qgis_proxies,
+    resolution_widget_metadata,
     ssl_verify,
 )
 from .utils.logger import LidarLogger
@@ -48,6 +53,7 @@ class LidarDownloaderAlgorithm(QgsProcessingAlgorithm):
     INPUT = "INPUT"
     OUTPUT_FOLDER = "OUTPUT_FOLDER"
     DATA_TYPE = "DATA_TYPE"
+    RESOLUTION = "RESOLUTION"
     MAX_DOWNLOADS = "MAX_DOWNLOADS"
     FORCE_DOWNLOAD = "FORCE_DOWNLOAD"
     MERGE_STRATEGY = "MERGE_STRATEGY"
@@ -76,23 +82,35 @@ class LidarDownloaderAlgorithm(QgsProcessingAlgorithm):
 
     def shortHelpString(self):
         return self.tr("""
-PointCloudFR - Downloads French IGN LiDAR HD elevation data that intersects with your Area of Interest (AOI).
+Downloads the French IGN LiDAR HD tiles (1 km x 1 km) that intersect your Area of Interest (AOI).
 
-Data Types:
+<b>Data types</b>
 - MNT: Digital Terrain Model (bare earth elevation)
 - MNS: Digital Surface Model (surface with vegetation/buildings)
 - MNH: Digital Height Model (object heights above terrain)
-- LIDAR: Raw classified point cloud data
+- LIDAR: classified point cloud (COPC LAZ)
 
-Processing Options:
-- Download All: Get raw tiles without merging
-- Merge All: Combine all intersecting tiles
-- Most Coverage: Use tile with maximum overlap
+<b>Resolution</b>
+- MNT, MNS and MNH: 0.50 m per pixel (native). At 1 m and 2 m, each pixel averages the native ones.
+- LIDAR: always the full point cloud, at least 10 pulses/m² (5 above 3200 m of altitude).
+- Guadeloupe: only available at 0.50 m.
+
+<b>Multiple tiles</b>
+- Download All: keep the tiles as they are
+- Merge All: combine them into a single file
+- Most Coverage: only the tile that covers most of the AOI
 
 Copyright © 2025-2026 Samy KHELIL
 License: GNU General Public License v2.0 or later
 Repository: https://github.com/sameeeyy/PointCloudFR
 """)
+
+    def _add_advanced_parameter(self, parameter):
+        """Add a parameter to the collapsed "Advanced parameters" section."""
+        parameter.setFlags(
+            parameter.flags() | QgsProcessingParameterDefinition.Flag.FlagAdvanced
+        )
+        self.addParameter(parameter)
 
     def initAlgorithm(self, config=None):
         """Initialize the algorithm parameters."""
@@ -111,12 +129,21 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                 defaultValue=0,
             )
         )
+        resolution = QgsProcessingParameterEnum(
+            self.RESOLUTION,
+            self.tr("Resolution"),
+            options=[self.tr(option) for option in RESOLUTION_OPTIONS],
+            defaultValue=0,
+        )
+        # A list that follows the data type
+        resolution.setMetadata(resolution_widget_metadata())
+        self.addParameter(resolution)
         self.addParameter(
             QgsProcessingParameterFolderDestination(
                 self.OUTPUT_FOLDER, self.tr("Output folder")
             )
         )
-        self.addParameter(
+        self._add_advanced_parameter(
             QgsProcessingParameterNumber(
                 self.MAX_DOWNLOADS,
                 self.tr("Maximum concurrent downloads"),
@@ -142,14 +169,14 @@ Repository: https://github.com/sameeeyy/PointCloudFR
                 defaultValue=True,
             )
         )
-        self.addParameter(
+        self._add_advanced_parameter(
             QgsProcessingParameterBoolean(
                 self.FORCE_DOWNLOAD,
                 self.tr("Force download (ignore existing files)"),
                 defaultValue=False,
             )
         )
-        self.addParameter(
+        self._add_advanced_parameter(
             QgsProcessingParameterBoolean(
                 self.VERIFY_SSL,
                 self.tr(
@@ -234,6 +261,22 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             )
         return raster_utils.select_best_tiles(tiles, combined_aoi, strategy)
 
+    def _set_resolution(self, tiles, resolution):
+        """Return the raster tiles at this resolution, and the one really obtained.
+
+        All the tiles stay at the native resolution if one has no other: mixed
+        resolutions would be misleading.
+        """
+        resized = [set_tile_resolution(tile, resolution) for tile in tiles]
+        if None in resized:
+            self.logger.warning(
+                f"IGN provides this area at {NATIVE_RESOLUTION} m only: "
+                f"downloading at {NATIVE_RESOLUTION} m instead of {resolution:g} m."
+            )
+            resized, resolution = tiles, NATIVE_RESOLUTION
+        self.logger.info(f"Raster resolution: {resolution:g} m")
+        return resized, resolution
+
     def _download_tiles(self, tiles, folder, max_downloads, force_download):
         """Download the tiles in parallel and return their paths.
 
@@ -283,7 +326,7 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         self.logger.info(f"Downloaded {len(downloaded_files)}/{len(tiles)} files")
         return downloaded_files
 
-    def _merge(self, files, output_folder, data_type, context):
+    def _merge(self, files, output_folder, data_type, resolution, context):
         """Merge the files and return the merged one, or all of them on failure."""
         raster_utils = RasterUtils(self.logger)
         label = DATA_TYPE_OPTIONS[data_type].split(" (")[0]
@@ -294,6 +337,8 @@ Repository: https://github.com/sameeeyy/PointCloudFR
             )
         else:
             self.logger.info("Merging rasters...")
+            if resolution != NATIVE_RESOLUTION:
+                label += f"_{resolution_code(resolution)}"
             merged_file = raster_utils.merge_rasters_gdal(
                 files, output_folder, f"merged_{label}.tif"
             )
@@ -357,6 +402,9 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         property_key = DATA_TYPE_PROPERTY_MAP.get(data_type)
         if not property_key:
             raise QgsProcessingException(f"Invalid data type: {data_type}")
+        resolution = RESOLUTIONS[
+            self.parameterAsEnum(parameters, self.RESOLUTION, context)
+        ]
         self.logger.debug(
             f"Data type property: {property_key}, strategy: {STRATEGY_OPTIONS[strategy]}, "
             f"max downloads: {max_downloads}, force download: {force_download}"
@@ -380,12 +428,20 @@ Repository: https://github.com/sameeeyy/PointCloudFR
         geometries, crs = self._read_aoi(source)
         tiles = self._find_tiles(geometries, property_key, crs, strategy)
         files = []
+        if data_type == POINT_CLOUD:
+            if resolution != NATIVE_RESOLUTION:
+                self.logger.warning(
+                    "The resolution has no effect on LIDAR: "
+                    "downloading the full point clouds."
+                )
+        elif tiles:
+            tiles, resolution = self._set_resolution(tiles, resolution)
         if tiles:
             files = self._download_tiles(
                 tiles, downloads_dir, max_downloads, force_download
             )
         if strategy == 1 and len(files) > 1 and not self.feedback.isCanceled():
-            files = self._merge(files, output_folder, data_type, context)
+            files = self._merge(files, output_folder, data_type, resolution, context)
         if not files or self.feedback.isCanceled():
             return {"OUTPUT_DIRECTORY": str(downloads_dir), "OUTPUT_FILES": ""}
 

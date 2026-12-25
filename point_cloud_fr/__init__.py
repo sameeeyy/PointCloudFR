@@ -1,10 +1,11 @@
 from pathlib import Path
 
 from qgis.core import QgsApplication, QgsSettings
+from qgis.gui import QgsGui
 from qgis.PyQt.QtCore import QCoreApplication, QTranslator
 from qgis.PyQt.QtWidgets import QMessageBox
 
-from .utils.config import PLUGIN_NAME, get_plugin_version
+from .utils.config import PLUGIN_NAME, get_plugin_version, has_python_widgets
 
 WELCOME_SHOWN_KEY = f"plugins/{PLUGIN_NAME}/ever_installed"
 
@@ -15,6 +16,7 @@ class LidarPlugin:
     def __init__(self, iface):
         self.iface = iface
         self.provider = None
+        self.widget_factory = None
         self.translator = QTranslator()
 
         locale = QgsSettings().value("locale/userLocale", "en")[0:2]
@@ -30,6 +32,13 @@ class LidarPlugin:
         """Register the Processing provider."""
         from .lidar_provider import LidarProcessingProvider
 
+        if not has_python_widgets():
+            from .resolution_widget import ResolutionWidgetFactory
+
+            self.widget_factory = ResolutionWidgetFactory()
+            QgsGui.processingGuiRegistry().addParameterWidgetFactory(
+                self.widget_factory
+            )
         self.provider = LidarProcessingProvider()
         QgsApplication.processingRegistry().addProvider(self.provider)
         self._show_welcome_message()
@@ -56,6 +65,11 @@ class LidarPlugin:
         if self.provider:
             QgsApplication.processingRegistry().removeProvider(self.provider)
             self.provider = None
+        if self.widget_factory:
+            QgsGui.processingGuiRegistry().removeParameterWidgetFactory(
+                self.widget_factory
+            )
+            self.widget_factory = None
 
 
 def classFactory(iface):

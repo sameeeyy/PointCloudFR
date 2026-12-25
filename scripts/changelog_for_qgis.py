@@ -33,7 +33,7 @@ def to_plain_line(line: str) -> str:
     line = _LINK.sub(r"\1", line)
     line = _BOLD.sub(r"\2", line)
     line = _CODE.sub(r"\1", line)
-    if is_section:  # "**🚀 Highlights**" -> "🚀 Highlights:"
+    if is_section:  # "**Highlights**" -> "Highlights:"
         line = _SECTION.sub(r"\1\2:", line)
     return line
 
