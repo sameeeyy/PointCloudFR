@@ -18,7 +18,7 @@ DATA_TYPE_OPTIONS = [
     "MNT (Digital Terrain Model)",
     "MNS (Digital Surface Model)",
     "MNH (Digital Height Model)",
-    "LIDAR (Point Cloud)",
+    "LIDAR (Point Cloud, at least 10 pulses/m²)",
 ]
 
 WFS_LAYER_NAME = "IGNF_LIDAR-HD_METADONNEE:metadata"
@@ -31,6 +31,17 @@ DATA_TYPE_PROPERTY_MAP = {
 }
 
 POINT_CLOUD = 3  # index of LIDAR, the only type that is not a raster
+
+# --- Raster Resolution Definitions ---
+# IGN publishes the rasters at 0.50 m. Its server averages them exactly at 1 m and
+# 2 m, but subsamples them beyond (errors of several meters on the MNH at 5 m).
+NATIVE_RESOLUTION = 0.5  # meters
+RESOLUTION_OPTIONS = [
+    "0.50 m (native, 16 MB per tile)",
+    "1 m (4 MB per tile)",
+    "2 m (1 MB per tile)",
+]
+RESOLUTIONS = [NATIVE_RESOLUTION, 1.0, 2.0]  # meters, same order
 
 # --- Merge Strategy Definitions ---
 STRATEGY_OPTIONS = [

@@ -178,7 +178,11 @@ class TestProcessAlgorithmDownloads:
             source.getFeatures.return_value = [feature]
 
             algo = module.LidarDownloaderAlgorithm()
-            enums = {algo.DATA_TYPE: 0, algo.MERGE_STRATEGY: merge_strategy}
+            enums = {
+                algo.DATA_TYPE: 0,
+                algo.RESOLUTION: 0,
+                algo.MERGE_STRATEGY: merge_strategy,
+            }
             algo.parameterAsSource = lambda *args: source
             algo.parameterAsEnum = lambda params, name, context: enums[name]
             algo.parameterAsInt = lambda *args: 2

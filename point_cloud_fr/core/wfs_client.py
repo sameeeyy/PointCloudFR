@@ -1,14 +1,51 @@
+import re
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 from qgis.core import QgsGeometry
 
 from ..utils.config import (
+    NATIVE_RESOLUTION,
     WFS_LAYER_NAME,
     WFS_PAGE_SIZE,
     WFS_URL,
 )
+
+
+def resolution_code(resolution: float) -> str:
+    """Write a resolution like IGN does in its file names (0.5 -> "0M50")."""
+    return f"{resolution:.2f}".replace(".", "M")
+
+
+def set_tile_resolution(tile: dict, resolution: float) -> Optional[dict]:
+    """Return the raster tile at a coarser resolution, or None if it has only one.
+
+    Most raster URLs are WMS requests, where the image size sets the resolution.
+    The others (Guadeloupe) are files that exist only at the native resolution.
+    """
+    factor = round(resolution / NATIVE_RESOLUTION)
+    if factor == 1:
+        return tile
+
+    sizes = re.findall(r"[?&](?:WIDTH|HEIGHT)=(\d+)", tile["url"], re.IGNORECASE)
+    if len(sizes) != 2 or any(int(size) % factor for size in sizes):
+        return None
+    url = re.sub(
+        r"([?&](?:WIDTH|HEIGHT)=)(\d+)",
+        lambda match: f"{match[1]}{int(match[2]) // factor}",
+        tile["url"],
+        flags=re.IGNORECASE,
+    )
+
+    # Another name, or the file of another resolution would be reused
+    native, code = resolution_code(NATIVE_RESOLUTION), resolution_code(resolution)
+    name = tile["name"].replace(f"_{native}_", f"_{code}_")
+    if name == tile["name"]:
+        path = Path(name)
+        name = f"{path.stem}_{code}{path.suffix}"
+    return {**tile, "url": url, "name": name}
 
 
 def _parse_wfs_features(geojson_data: dict, property_key: str) -> list[dict]:

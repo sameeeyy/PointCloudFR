@@ -16,6 +16,7 @@ from qgis.core import (
     QgsPointCloudClassifiedRenderer,
     QgsPointCloudLayer,
     QgsPointXY,
+    QgsProcessingParameterDefinition,
     QgsRasterLayer,
     QgsSettings,
 )
@@ -25,6 +26,7 @@ from qgis.PyQt.QtWidgets import QMessageBox
 import point_cloud_fr
 
 MNT, LIDAR = 0, 3
+ONE_METER, TWO_METERS = 1, 2
 DOWNLOAD_ALL, MERGE_ALL, MOST_COVERAGE = 0, 1, 2
 
 # 200 m on the west tile, 600 m on the east one
@@ -65,12 +67,17 @@ def test_plugin_registers_and_unregisters_its_algorithm():
         "INPUT",
         "OUTPUT_FOLDER",
         "DATA_TYPE",
+        "RESOLUTION",
         "MAX_DOWNLOADS",
         "FORCE_DOWNLOAD",
         "MERGE_STRATEGY",
         "LOAD_LAYER",
         "VERIFY_SSL",
     }
+    advanced = QgsProcessingParameterDefinition.Flag.FlagAdvanced
+    assert {
+        p.name() for p in algorithm.parameterDefinitions() if p.flags() & advanced
+    } == {"MAX_DOWNLOADS", "FORCE_DOWNLOAD", "VERIFY_SSL"}
 
     plugin.unload()
     assert registry.algorithmById("PointCloudfr:download") is None
@@ -139,6 +146,43 @@ def test_layers_are_not_loaded_when_unticked(run_algorithm):
     assert run.ok, run.log
     assert names(run.files) == ["tile_west.tif"]
     assert run.layers == []
+
+
+def test_merge_rasters_at_a_coarser_resolution(run_algorithm):
+    run = run_algorithm(
+        make_aoi(BOTH_TILES),
+        DATA_TYPE=MNT,
+        RESOLUTION=TWO_METERS,
+        MERGE_STRATEGY=MERGE_ALL,
+    )
+    assert run.ok, run.log
+    assert names(run.files) == ["merged_MNT_2M00.tif"]
+    dataset = gdal.Open(str(run.files[0]))
+    assert (dataset.RasterXSize, dataset.RasterYSize) == (50, 25)
+
+
+def test_each_resolution_has_its_own_file(run_algorithm):
+    for resolution, name, size in [
+        (0, "tile_west.tif", 100),
+        (ONE_METER, "tile_west_1M00.tif", 50),
+    ]:
+        run = run_algorithm(make_aoi(WEST_ONLY), DATA_TYPE=MNT, RESOLUTION=resolution)
+        assert run.ok, run.log
+        assert names(run.files) == [name]
+        assert gdal.Open(str(run.files[0])).RasterXSize == size
+
+
+def test_native_resolution_when_there_is_no_other(run_algorithm, ign_server):
+    ign_server.resizable = False
+    run = run_algorithm(
+        make_aoi(BOTH_TILES),
+        DATA_TYPE=MNT,
+        RESOLUTION=ONE_METER,
+        MERGE_STRATEGY=MERGE_ALL,
+    )
+    assert run.ok, run.log
+    assert "downloading at 0.5 m instead of 1 m" in run.log
+    assert names(run.files) == ["merged_MNT.tif"]
 
 
 # ─── Point clouds ─────────────────────────────────────────────────────────────

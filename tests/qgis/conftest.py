@@ -38,6 +38,7 @@ TILES = {
     "tile_west": ((650000, 6860000, 651000, 6861000), 10),
     "tile_east": ((651000, 6860000, 652000, 6861000), 20),
 }
+RASTER_SIZE = 100  # pixels, at the native resolution
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -81,6 +82,7 @@ class IgnServer(ThreadingHTTPServer):
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.wfs_requests = []
         self.errors = {}
+        self.resizable = True  # False: files at the native resolution only
 
     def features(self, params: dict) -> list[dict]:
         """The tiles that intersect the BBOX of the request."""
@@ -96,7 +98,9 @@ class IgnServer(ThreadingHTTPServer):
                 [left, top],
                 [left, bottom],
             ]
-            raster_url = f"{self.url}/raster?FILENAME={name}.tif"
+            raster_url = f"{self.url}/raster?TILE={name}&FILENAME={name}.tif"
+            if self.resizable:
+                raster_url += f"&WIDTH={RASTER_SIZE}&HEIGHT={RASTER_SIZE}"
             features.append(
                 {
                     "type": "Feature",
@@ -128,7 +132,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.dumps({"type": "FeatureCollection", "features": features})
             body = body.encode()
         elif url.path == "/raster":
-            body = self.server.files[params["FILENAME"]]
+            size = params.get("WIDTH", RASTER_SIZE)
+            body = self.server.files[f"{params['TILE']}_{size}.tif"]
         else:
             body = self.server.files[url.path.strip("/")]
         self.send_response(status)
@@ -148,14 +153,15 @@ def ign_server(tmp_path, monkeypatch):
     srs = osr.SpatialReference()
     srs.ImportFromEPSG(2154)
     for name, ((left, _, _, top), value) in TILES.items():
-        path = str(folder / f"{name}.tif")
-        dataset = gdal.GetDriverByName("GTiff").Create(
-            path, 100, 100, 1, gdal.GDT_Float32
-        )
-        dataset.SetGeoTransform((left, 10, 0, top, 0, -10))
-        dataset.SetProjection(srs.ExportToWkt())
-        dataset.GetRasterBand(1).Fill(value)
-        dataset = None  # closes the file
+        for size in (RASTER_SIZE, RASTER_SIZE // 2, RASTER_SIZE // 4):
+            path = str(folder / f"{name}_{size}.tif")
+            dataset = gdal.GetDriverByName("GTiff").Create(
+                path, size, size, 1, gdal.GDT_Float32
+            )
+            dataset.SetGeoTransform((left, 1000 / size, 0, top, 0, -1000 / size))
+            dataset.SetProjection(srs.ExportToWkt())
+            dataset.GetRasterBand(1).Fill(value)
+            dataset = None  # closes the file
 
     server = IgnServer(folder)
     threading.Thread(target=server.serve_forever, daemon=True).start()

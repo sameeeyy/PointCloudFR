@@ -4,6 +4,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from point_cloud_fr.core.wfs_client import set_tile_resolution
+from point_cloud_fr.utils.config import RESOLUTION_OPTIONS, RESOLUTIONS
+
 
 class TestParseWfsFeatures:
     """Test the _parse_wfs_features helper."""
@@ -366,3 +369,40 @@ class TestQueryWfsTiles:
 
         with pytest.raises(RuntimeError, match="Error parsing WFS response"):
             query_wfs_tiles(MagicMock(), "url_mnt", mock_logger, "EPSG:2154")
+
+
+class TestTileResolution:
+    """Test the change of resolution of the raster tiles."""
+
+    WMS_TILE = {
+        "url": "https://x/wms-r?BBOX=0,0,1000,1000&WIDTH=2000&HEIGHT=2000"
+        "&FILENAME=LHD_FXX_0650_6861_MNT_O_0M50_LAMB93_IGN69.tif",
+        "name": "LHD_FXX_0650_6861_MNT_O_0M50_LAMB93_IGN69.tif",
+    }
+
+    @pytest.mark.parametrize(
+        "resolution, size, code", [(1, 1000, "1M00"), (2, 500, "2M00")]
+    )
+    def test_wms_tile_is_resized_and_renamed(self, resolution, size, code):
+        tile = set_tile_resolution(self.WMS_TILE, resolution)
+        assert f"&WIDTH={size}&HEIGHT={size}&" in tile["url"]
+        assert "BBOX=0,0,1000,1000" in tile["url"]
+        assert tile["name"] == f"LHD_FXX_0650_6861_MNT_O_{code}_LAMB93_IGN69.tif"
+
+    def test_native_resolution_changes_nothing(self):
+        assert set_tile_resolution(self.WMS_TILE, 0.5) == self.WMS_TILE
+
+    def test_name_without_resolution_gets_one(self):
+        tile = set_tile_resolution({**self.WMS_TILE, "name": "tile.tif"}, 1)
+        assert tile["name"] == "tile_1M00.tif"
+
+    @pytest.mark.parametrize(
+        "url", ["https://x/tile_0M50_.tif?apikey=y", "https://x?WIDTH=2001&HEIGHT=2000"]
+    )
+    def test_tile_that_cannot_be_resized(self, url):
+        assert set_tile_resolution({"url": url, "name": "tile.tif"}, 1) is None
+
+    def test_options_match_the_resolutions(self):
+        assert [float(option.split(" m")[0]) for option in RESOLUTION_OPTIONS] == (
+            RESOLUTIONS
+        )
