@@ -119,6 +119,9 @@ def query_wfs_tiles(
                 f"Behind an SSL-inspecting corporate proxy, untick "
                 f"'Verify SSL certificates' and run again."
             ) from e
+        except requests.exceptions.JSONDecodeError as e:
+            # Also a RequestException, but the server did answer
+            raise RuntimeError(f"Error parsing WFS response: {e}") from e
         except requests.exceptions.RequestException as e:
             raise RuntimeError(f"Connection error during WFS request: {e}") from e
         except (ValueError, KeyError) as e:
